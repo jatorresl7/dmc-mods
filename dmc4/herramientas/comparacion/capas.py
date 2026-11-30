@@ -45,9 +45,21 @@ def archivos():
     return out
 
 
+def en_marcha(pat):
+    """PIDs cuyo comando contiene pat, sin contar shells (que solo lo mencionan) ni este proceso."""
+    r = subprocess.run(['pgrep', '-f', pat], capture_output=True, text=True).stdout.split()
+    pids = []
+    for p in r:
+        try: comm = open(f'/proc/{p}/comm').read().strip()
+        except OSError: continue
+        if int(p) != os.getpid() and comm not in ('zsh', 'bash', 'sh', 'fish', 'timeout', 'pgrep'):
+            pids.append(p)
+    return pids
+
+
 def comprobar_cerrado():
     for pat in ('DevilMayCry4SpecialEdition.exe', 'texturas/grande.py', 'texturas/noche.py'):
-        if subprocess.run(['pgrep', '-f', pat], capture_output=True).returncode == 0:
+        if en_marcha(pat):
             sys.exit(f'Abierto o en marcha: {pat}. Ciérralo antes de cambiar de capa.')
 
 

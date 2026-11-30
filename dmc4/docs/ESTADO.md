@@ -94,3 +94,21 @@ Notas:
 - Respaldo del archivo previo: `captures/dmc4/enemigos/respaldo_pre_papa/em029.arc`.
 - Pendiente: la barba (`pl002_hige_BM`, 1024) y el pelo (`pl002_hair_BM`, 1024) siguen en 1024.
 - Script: `enemigos/papa.py`. No se ha comprobado en partida.
+
+## Actualización (2026-11-30)
+
+### Hecho
+- **Texturas grandes (`texturas/grande.py`):** 231 texturas de color que en el original medían 2048 px pasan a 4096 px en enemigos, jefes, los 5 jugadores y los 16 trajes de `player/costume/`. Las de 4096 originales se quedan igual. Respaldo previo en `captures/dmc4/respaldo_pre_2048/`. Dos archivos fallaron por falta de VRAM con 3 procesos a la vez y se repitieron después sin errores.
+- **Barba y pelo del anciano (`pl002`):** ya estaban subidos por el pipeline de enemigos; la nota anterior que decía que seguían en 1024 era incorrecta.
+- **Capas para comparar (`comparacion/capas.py`):** la versión IA está guardada en `captures/dmc4/capas/ia/` (8,1 GB) y el juego cambia entre original e IA con enlaces simbólicos. **Ahora mismo está activa la capa IA.**
+- **Prueba por capas en el Story Theater (`comparacion/grabar_theater.py`):** prólogo capturado en los mismos 8 segundos con las 4 capas. Capturas y cuadrículas en `captures/dmc4/comparacion/prologo/`.
+- **Efectos:** encontrado el valor que recortaba el fuego del jefe. El `ean` guarda cada cuadro del atlas en píxeles (`u16 x,y,w,h`); al duplicar la textura hay que multiplicar ×2 esos valores. Validado en 926 de 940 `ean`. Sin aplicar todavía.
+
+### Resultado de la prueba
+- **DLSS es lo que más cambia en las cinemáticas:** piel con poros y pecas, más volumen.
+- **Las texturas IA casi no cambian las cinemáticas** (diferencia media de 1 a 2 sobre 255), porque las cinemáticas usan sus propios archivos en `rom/demo/` (462 `.arc`, 13 GB), que no se han tocado.
+
+### Siguiente
+1. Reescalar `rom/demo/` (cinemáticas) con el mismo criterio. Medir antes el tamaño, porque son 13 GB.
+2. Herramienta para subir efectos con el arreglo del `ean` y probarla en un archivo.
+3. Medir el pico de memoria del proceso en una pelea con las texturas de 4096.
