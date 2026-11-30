@@ -52,7 +52,13 @@ def main():
         raw = d[off:off + cs]
         p = name.split(b'\0')[0].decode('latin1')
         png = os.path.join(pngdir, p.replace('\\', '__') + '.png')
-        if t == TEX and os.path.exists(png):
+        binf = os.path.join(pngdir, p.replace('\\', '__') + '.bin')
+        if os.path.exists(binf):  # reemplazo crudo de cualquier entrada (p. ej. un ean corregido)
+            new = open(binf, 'rb').read()
+            raw = zlib.compress(new, 9)
+            ds = (ds & 0xE0000000) | len(new)
+            cs = len(raw); cambiadas += 1
+        elif t == TEX and os.path.exists(png):
             orig = zlib.decompress(raw) if cs != (ds & 0x1FFFFFFF) else raw
             new = retex(orig, png)
             raw = zlib.compress(new, 9)
