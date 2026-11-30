@@ -1,0 +1,22 @@
+build/
+.env
+.env.*
+*.log
+*.bak
+
+# Solo se publica lo que hicimos nosotros. Nada de terceros ni del juego:
+# - binarios (DLSS/NGX de NVIDIA, ReShade, dgVoodoo, ejecutables compilados)
+*.dll
+*.exe
+*.addon
+*.addon32
+*.addon64
+*.lib
+*.pdb
+# - modelos de IA y archivos del juego
+*.pth
+*.arc
+*.tex
+*.dds
+# - código de terceros (se enlaza en el README en vez de copiarlo)
+dmc4/herramientas/dlss5/DLSS5_Feed.original.fx
