@@ -3,7 +3,7 @@
 # Un numero = esperar esos segundos. "MANTENER:W:2" = mantener W 2 segundos.
 import fcntl, os, struct, sys, time
 
-KEYS = {"ESC": 1, "ENTER": 28, "SPACE": 57, "HOME": 102, "F6": 64, "F7": 65, "F8": 66, "F9": 67, "F10": 68, "UP": 103, "DOWN": 108,
+KEYS = {"ESC": 1, "ENTER": 28, "SPACE": 57, "HOME": 102, "F6": 64, "F7": 65, "F8": 66, "F9": 67, "F10": 68, "F11": 87, "F12": 88, "PRINT": 99, "UP": 103, "DOWN": 108,
         "LEFT": 105, "RIGHT": 106, "W": 17, "A": 30, "S": 31, "D": 32, "J": 36, "K": 37, "L": 38,
         "I": 23, "U": 22, "H": 35, "E": 18, "Q": 16, "BACKSPACE": 14, "TAB": 15, "LSHIFT": 42}
 EV_SYN, EV_KEY = 0, 1

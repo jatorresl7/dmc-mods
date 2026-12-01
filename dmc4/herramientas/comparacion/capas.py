@@ -27,6 +27,7 @@ def original_de(rel):
         'room': [CAP + 'texturas/respaldo_arc/' + n] if n == 'st000.arc' else [CAP + 'escenarios/respaldo_room/' + n],
         'player': [CAP + 'modelos/respaldo_arc/' + n, CAP + 'respaldo_pre_2048/player/' + n],
         'player/costume': [CAP + 'respaldo_pre_2048/player/costume/' + n],
+        'demo': [CAP + 'respaldo_demo/' + n],
     }.get(d, [])
     for c in cands:
         if os.path.isfile(c):
@@ -37,7 +38,7 @@ def original_de(rel):
 def archivos():
     """Archivos de rom/ que tienen versión original y mejorada."""
     out = []
-    for d in ('enemy', 'room', 'player', 'player/costume'):
+    for d in ('enemy', 'room', 'player', 'player/costume', 'demo'):
         for n in sorted(os.listdir(ROM + d)):
             rel = d + '/' + n
             if n.endswith('.arc') and original_de(rel):
@@ -58,7 +59,7 @@ def en_marcha(pat):
 
 
 def comprobar_cerrado():
-    for pat in ('DevilMayCry4SpecialEdition.exe', 'texturas/grande.py', 'texturas/noche.py'):
+    for pat in ('DevilMayCry4SpecialEdition.exe', 'texturas/grande.py', 'texturas/noche.py', 'demo.py'):
         if en_marcha(pat):
             sys.exit(f'Abierto o en marcha: {pat}. Ciérralo antes de cambiar de capa.')
 
@@ -71,6 +72,10 @@ def guardar_ia():
         if os.path.islink(src):
             continue  # ya es un enlace: la versión IA ya está guardada
         os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if rel.startswith('demo/'):
+            # las cinemáticas ocupan ~25 GB: se MUEVEN (mismo disco, instantáneo) y se deja un enlace
+            os.replace(src, dst); os.symlink(dst, src); n += 1
+            continue
         if os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(src):
             continue
         shutil.copy2(src, dst + '.tmp'); os.replace(dst + '.tmp', dst); n += 1

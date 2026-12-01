@@ -1,7 +1,8 @@
 // dlss5_live: addon de ReShade (32 bits, D3D11 vía dgVoodoo) que manda cada imagen del juego a
 // nrserver.exe (64 bits) por texturas compartidas, y pinta encima la imagen procesada por DLSS 5.
 // Teclas: F9 / F10 = menos / más color de DLSS 5 (0..1) · F3 / F4 = menos / más amplificación (0..4) · F5 = pantalla partida · F7 = activar/desactivar · F6 / F8 = bajar / subir fuerza (LocalToneStrength).
-// ReShade.ini, sección [DLSS5]: Enabled=1, Intensity=1.0, Server=<ruta nrserver.exe>, ModelDir=<carpeta del modelo>
+// F11 = guarda una ráfaga de fotogramas en parejas: el mismo fotograma sin DLSS (_off) y con DLSS (_on), en DumpDir.
+// ReShade.ini, sección [DLSS5]: DumpDir=<carpeta>, DumpBurst=6, DumpEvery=4, Enabled=1, Intensity=1.0, Server=<ruta nrserver.exe>, ModelDir=<carpeta del modelo>
 #define ImTextureID ImU64
 #include <imgui.h>
 #include <reshade.hpp>
@@ -10,7 +11,9 @@
 #include <dxgi1_2.h>
 #include <windows.h>
 #include <cstdio>
+#include <cstdint>
 #include <string>
+#include <set>
 #include "dlss5_shared.h"
 
 using namespace reshade::api;
@@ -39,11 +42,50 @@ namespace
 	float g_skin = -1.0f, g_struct = 1.0f; int g_style = 0;
 	float g_temporal = 0.0f;
 	uint32_t g_timeouts = 0;
+	std::string g_dumpdir = "Z:\\home\\jaime\\captures\\dmc4\\dual";
+	int g_burst = 6, g_every = 4, g_left = 0, g_wait = 0;
+	unsigned g_frame = 0, g_dumpn = 0;
+	ID3D11Texture2D* g_stage = nullptr;
 
 	void log(const char* fmt, ...)
 	{
 		char b[512]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof(b), fmt, a); va_end(a);
 		reshade::log::message(reshade::log::level::info, b);
+	}
+
+	// copia una textura RGBA8 a disco como BMP de 32 bits (fotograma real, sin escalar)
+	void dump_tex(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, const char* tag)
+	{
+		D3D11_TEXTURE2D_DESC td; src->GetDesc(&td);
+		if (g_stage) { D3D11_TEXTURE2D_DESC sd; g_stage->GetDesc(&sd); if (sd.Width != td.Width || sd.Height != td.Height || sd.Format != td.Format) { g_stage->Release(); g_stage = nullptr; } }
+		if (!g_stage) {
+			D3D11_TEXTURE2D_DESC sd = td; sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.MiscFlags = 0;
+			sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; sd.MipLevels = 1; sd.ArraySize = 1; sd.SampleDesc.Count = 1;
+			if (FAILED(dev->CreateTexture2D(&sd, nullptr, &g_stage))) { log("dlss5: no pude crear textura de lectura"); return; }
+		}
+		ctx->CopyResource(g_stage, src);
+		D3D11_MAPPED_SUBRESOURCE m;
+		if (FAILED(ctx->Map(g_stage, 0, D3D11_MAP_READ, 0, &m))) { log("dlss5: Map falló"); return; }
+		bool bgr = td.Format == DXGI_FORMAT_B8G8R8A8_UNORM || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+		char path[600]; snprintf(path, sizeof(path), "%s\\d%04u_f%07u_%s.bmp", g_dumpdir.c_str(), g_dumpn, g_frame, tag);
+		FILE* f = fopen(path, "wb");
+		if (f) {
+			uint32_t w = td.Width, h = td.Height, sz = w * h * 4;
+			uint8_t hd[54] = { 'B','M' }; *(uint32_t*)(hd + 2) = 54 + sz; *(uint32_t*)(hd + 10) = 54; *(uint32_t*)(hd + 14) = 40;
+			*(int32_t*)(hd + 18) = (int32_t)w; *(int32_t*)(hd + 22) = -(int32_t)h; *(uint16_t*)(hd + 26) = 1; *(uint16_t*)(hd + 28) = 32; *(uint32_t*)(hd + 34) = sz;
+			fwrite(hd, 1, 54, f);
+			std::string row(w * 4, '\0');
+			for (uint32_t y = 0; y < h; y++) {
+				const uint8_t* r = (const uint8_t*)m.pData + (size_t)y * m.RowPitch;
+				for (uint32_t x = 0; x < w; x++) {
+					uint8_t* o = (uint8_t*)&row[x * 4];
+					o[0] = bgr ? r[x * 4] : r[x * 4 + 2]; o[1] = r[x * 4 + 1]; o[2] = bgr ? r[x * 4 + 2] : r[x * 4]; o[3] = 255;
+				}
+				fwrite(row.data(), 1, row.size(), f);
+			}
+			fclose(f);
+		} else log("dlss5: no pude escribir %s", path);
+		ctx->Unmap(g_stage, 0);
 	}
 
 	void stop_server()
@@ -120,6 +162,11 @@ namespace
 		reshade::get_config_value(rt, "DLSS5", "Style", g_style);
 		reshade::get_config_value(rt, "DLSS5", "Temporal", g_temporal);
 		reshade::get_config_value(rt, "DLSS5", "Accumulate", g_accum);
+		n = sizeof(buf); buf[0] = 0;
+		if (reshade::get_config_value(rt, "DLSS5", "DumpDir", buf, &n) && buf[0]) g_dumpdir = buf;
+		reshade::get_config_value(rt, "DLSS5", "DumpBurst", g_burst);
+		reshade::get_config_value(rt, "DLSS5", "DumpEvery", g_every);
+		CreateDirectoryA(g_dumpdir.c_str(), nullptr);
 	}
 	void on_destroy_runtime(effect_runtime* rt) { if (g_rt == rt) g_rt = nullptr; }
 
@@ -163,6 +210,10 @@ namespace
 		if (keep != g_keep) { g_keep = keep; log("dlss5: color de DLSS 5 %.2f", keep); }
 		if (rt->is_key_pressed(VK_F5)) { g_split = !g_split; log("dlss5: pantalla partida %s", g_split ? "ON" : "OFF"); }
 		if (rt->is_key_pressed(VK_F7)) { g_enabled = !g_enabled; log("dlss5: %s", g_enabled ? "ACTIVADO" : "desactivado"); }
+		if (rt->is_key_pressed(VK_F11)) { g_left = g_burst; g_wait = 0; log("dlss5: ráfaga de %d parejas", g_burst); }
+		g_frame++;
+		bool dump = false;
+		if (g_left > 0) { if (g_wait-- <= 0) { dump = true; g_left--; g_wait = g_every - 1; } }
 		if (rt->is_key_pressed(VK_F6)) tone -= 0.5f;
 		if (rt->is_key_pressed(VK_F8)) tone += 0.5f;
 		if (tone < 0) tone = 0; if (tone > 5) tone = 5;
@@ -174,7 +225,7 @@ namespace
 		if (!bb) { log("dlss5: el backbuffer no da ID3D11Resource"); g_failed = true; ctx->Release(); return; }
 		bb->Release();  // el swapchain lo mantiene vivo
 		ID3D11Texture2D* bbt = nullptr; bb->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&bbt);
-		D3D11_TEXTURE2D_DESC bd; bbt->GetDesc(&bd); bbt->Release();
+		D3D11_TEXTURE2D_DESC bd; bbt->GetDesc(&bd); bbt->Release();  // el swapchain lo mantiene vivo
 
 		if (g_enabled && (bd.Width != g_w || bd.Height != g_h)) {
 			stop_server();
@@ -188,7 +239,10 @@ namespace
 			log("dlss5: el servidor terminó (código %lu); mira nrserver.log", code);
 			CloseHandle(g_proc); g_proc = nullptr; g_failed = true; ctx->Release(); return;
 		}
-		if (!g_enabled || !g_ctl || !g_ctl->server_ready) { ctx->Release(); return; }
+		if (!g_enabled || !g_ctl || !g_ctl->server_ready) {
+			if (dump) { dump_tex(dev, ctx, bbt, "solo"); g_dumpn++; }
+			ctx->Release(); return;
+		}
 
 		// 1) copiar la imagen del juego (y las guías de DLSS5_Feed.fx) a las texturas compartidas
 		ctx->CopyResource(g_in, bb);
@@ -209,6 +263,8 @@ namespace
 			if (++g_timeouts % 60 == 1) log("dlss5: el servidor no respondió a tiempo (%u veces)", g_timeouts);
 			ctx->Release(); return;
 		}
+		// pareja exacta: el mismo fotograma sin DLSS (g_in) y con DLSS (g_out)
+		if (dump) { dump_tex(dev, ctx, g_in, "off"); dump_tex(dev, ctx, g_out, "on"); g_dumpn++; }
 		// 3) pintar el resultado encima
 		if (g_split) {
 			D3D11_BOX box = { g_w / 2, 0, 0, g_w, g_h, 1 };
@@ -216,6 +272,24 @@ namespace
 		} else ctx->CopyResource(bb, g_out);
 		ctx->Release();
 	}
+}
+
+
+// Diagnóstico de formatos (Fase 0 de shaders): anota en ReShade.log cada combinación nueva de formato y uso
+// de las texturas y vistas que crea el juego. Si aparecen formatos *_SRGB, el juego trabaja en lineal.
+static std::set<uint32_t> g_vistos;
+static void on_init_resource(device*, const resource_desc& d, const subresource_data*, resource_usage usage, resource r)
+{
+	if (d.type != resource_type::texture_2d) return;
+	uint32_t k = ((uint32_t)d.texture.format << 16) | ((uint32_t)d.usage & 0xFFFF);
+	if (g_vistos.insert(k).second)
+		log("dlss5: textura formato %u uso 0x%x %ux%u", (unsigned)d.texture.format, (unsigned)d.usage, d.texture.width, d.texture.height);
+}
+static void on_init_resource_view(device*, resource, resource_usage usage, const resource_view_desc& d, resource_view)
+{
+	uint32_t k = 0x80000000u | ((uint32_t)d.format << 16) | ((uint32_t)usage & 0xFFFF);
+	if (g_vistos.insert(k).second)
+		log("dlss5: vista formato %u uso 0x%x", (unsigned)d.format, (unsigned)usage);
 }
 
 static void draw_panel(effect_runtime* rt)
@@ -270,6 +344,8 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, LPVOID)
 		reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_runtime);
 		reshade::register_event<reshade::addon_event::reshade_finish_effects>(on_finish_effects);
 		reshade::register_overlay("DLSS 5", draw_panel);
+		reshade::register_event<reshade::addon_event::init_resource>(on_init_resource);
+		reshade::register_event<reshade::addon_event::init_resource_view>(on_init_resource_view);
 		break;
 	case DLL_PROCESS_DETACH:
 		stop_server();

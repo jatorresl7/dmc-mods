@@ -22,7 +22,7 @@ SALTAR = ('blood', 'eff', 'glow', 'light', 'fire', 'smoke', 'mask', 'flare', 'sh
 TAM = (512, 1024, 2048)
 LOTE = 6
 
-os.makedirs(BASE + 'entrada', exist_ok=True); os.makedirs(BASE + 'ia', exist_ok=True)
+os.makedirs(BASE + 'entrada', exist_ok=True); os.makedirs(BASE + 'ia', exist_ok=True); os.makedirs(RESP, exist_ok=True)
 LOG = open(BASE + 'demo.log', 'a', buffering=1)
 def log(*a):
     s = time.strftime('%H:%M:%S ') + ' '.join(str(x) for x in a); LOG.write(s + '\n'); print(s, flush=True)

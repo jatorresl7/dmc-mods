@@ -20,3 +20,4 @@ build/
 *.dds
 # - código de terceros (se enlaza en el README en vez de copiarlo)
 dmc4/herramientas/dlss5/DLSS5_Feed.original.fx
+__pycache__/
