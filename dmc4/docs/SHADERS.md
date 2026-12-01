@@ -31,7 +31,8 @@ Ejemplo comentado: `~/captures/dmc4/shaders/ejemplo_blinn_phong_fresnel.asm` (fs
 
 ## Conclusiones para la Fase 1–2
 - El motor ya tiene piezas avanzadas para 2008 (SH, VSM con cascadas, Schlick). Lo más anticuado es el **brillo Blinn-Phong sin normalizar** y los valores de material elegidos a mano.
-- Cambio de mayor efecto previsible: sustituir el especular por GGX normalizado (con `fShininess` → rugosidad) y revisar gamma.
+- Cambio de mayor efecto previsible: sustituir el especular por GGX normalizado (con `fShininess` → rugosidad).
+- **Corrección (probado en Nero):** pasar a lineal casi no cambia nada donde la luz es un solo producto (color × luz ambiente), porque (a·b)^γ = a^γ·b^γ. Solo importa donde se suman términos (varias luces dinámicas, especular, niebla). No es "el problema más grande".
 - Gamma comprobado con el addon (`init_resource` / `init_resource_view` → `ReShade.log`): texturas BC1/BC3/BC4 `UNORM`, escena en `R10G10B10A2_UNORM` y `R8G8B8A8_UNORM`, bloom en `R16G16B16A16_FLOAT` a 480×270. Ningún `_SRGB`.
 - Pelo Kajiya-Kay, Half-Lambert y `fRoughness` existen en la librería del motor pero **ningún shader de DMC4 los usa**.
 - El tono final es una curva Hermite de 8 puntos (`CBHermiteCurve`) más `fColorCorrectGamma`, no una curva fílmica.
@@ -40,3 +41,11 @@ Ejemplo comentado: `~/captures/dmc4/shaders/ejemplo_blinn_phong_fresnel.asm` (fs
 - La capa de RenderDoc es de 64 bits; para cargarla en un juego de 32 bits hace falta `PROTON_USE_WOW64=1`.
 - Con WoW64, DXVK no puede mapear memoria de la GPU para el proceso de 32 bits (`Failed to map Vulkan memory: VK_ERROR_OUT_OF_HOST_MEMORY`) y el juego cierra con `err03` (DirectX 10). Pasa con la NVIDIA y con la Radeon integrada.
 - Alternativa usada: el addon de ReShade, que ya va dentro del juego en 32 bits normal.
+
+## Fase 1–3 (2026-12-01): materiales y primera mejora
+- **Identificación**: F12 del addon vuelca, por pixel shader, la textura de t0..t7 con su huella; el cruce con los .arc da
+  el nombre (`herramientas/texturas/indice2.py`, `tabla_materiales.py`). Tabla y ranuras en [`MATERIALES.md`](MATERIALES.md).
+  Error corregido: la huella tenía un límite de 1 MB y dejaba sin nombre las texturas de 2048 (BC1 2048² = 2 MB).
+- **Rendimiento**: las texturas que se mapean/suben más de una vez (vídeo) se hashean solo la primera vez.
+- **Fase 3 aprobada**: relieve (sol sacado de los SH), AO de cavidad y rugosidad en 9 shaders de la jungla. Detalle,
+  reglas y pendientes en `MATERIALES.md`.

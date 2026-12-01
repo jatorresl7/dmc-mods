@@ -1,7 +1,7 @@
 // dlss5_live: addon de ReShade (32 bits, D3D11 vía dgVoodoo) que manda cada imagen del juego a
 // nrserver.exe (64 bits) por texturas compartidas, y pinta encima la imagen procesada por DLSS 5.
-// Teclas: F9 / F10 = menos / más color de DLSS 5 (0..1) · F3 / F4 = menos / más amplificación (0..4) · F5 = pantalla partida · F7 = activar/desactivar · F6 / F8 = bajar / subir fuerza (LocalToneStrength).
-// F11 = guarda una ráfaga de fotogramas en parejas: el mismo fotograma sin DLSS (_off) y con DLSS (_on), en DumpDir.
+// Teclas: F2 lista de shaders · F4 shaders propios on/off · F9 recargar shaders propios · F10 barrido · F11 captura · F5 = pantalla partida · F7 = activar/desactivar · F6 / F8 = bajar / subir fuerza (LocalToneStrength).
+// F2 = anota qué pixel shaders dibujan el fotograma (ver Shaders del juego). F11 = guarda una ráfaga de fotogramas en parejas: el mismo fotograma sin DLSS (_off) y con DLSS (_on), en DumpDir.
 // ReShade.ini, sección [DLSS5]: DumpDir=<carpeta>, DumpBurst=6, DumpEvery=4, Enabled=1, Intensity=1.0, Server=<ruta nrserver.exe>, ModelDir=<carpeta del modelo>
 #define ImTextureID ImU64
 #include <imgui.h>
@@ -14,9 +14,16 @@
 #include <cstdint>
 #include <string>
 #include <set>
+#include <map>
+#include <vector>
+#include <mutex>
+#include <algorithm>
 #include "dlss5_shared.h"
 
 using namespace reshade::api;
+static void shaders_por_fotograma(effect_runtime* rt);
+static const char* barrido_nombre();
+static void barrido_hecho();
 
 extern "C" __declspec(dllexport) const char* NAME = "DLSS 5 Live";
 extern "C" __declspec(dllexport) const char* DESCRIPTION = "DLSS 5 Neural Rendering en vivo vía nrserver (F7 on/off, F6/F8 fuerza).";
@@ -54,7 +61,13 @@ namespace
 	}
 
 	// copia una textura RGBA8 a disco como BMP de 32 bits (fotograma real, sin escalar)
+	void dump_to(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, const char* path);
 	void dump_tex(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, const char* tag)
+	{
+		char path[600]; snprintf(path, sizeof(path), "%s\\d%04u_f%07u_%s.bmp", g_dumpdir.c_str(), g_dumpn, g_frame, tag);
+		dump_to(dev, ctx, src, path);
+	}
+	void dump_to(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, const char* path)
 	{
 		D3D11_TEXTURE2D_DESC td; src->GetDesc(&td);
 		if (g_stage) { D3D11_TEXTURE2D_DESC sd; g_stage->GetDesc(&sd); if (sd.Width != td.Width || sd.Height != td.Height || sd.Format != td.Format) { g_stage->Release(); g_stage = nullptr; } }
@@ -67,7 +80,6 @@ namespace
 		D3D11_MAPPED_SUBRESOURCE m;
 		if (FAILED(ctx->Map(g_stage, 0, D3D11_MAP_READ, 0, &m))) { log("dlss5: Map falló"); return; }
 		bool bgr = td.Format == DXGI_FORMAT_B8G8R8A8_UNORM || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-		char path[600]; snprintf(path, sizeof(path), "%s\\d%04u_f%07u_%s.bmp", g_dumpdir.c_str(), g_dumpn, g_frame, tag);
 		FILE* f = fopen(path, "wb");
 		if (f) {
 			uint32_t w = td.Width, h = td.Height, sz = w * h * 4;
@@ -199,17 +211,14 @@ namespace
 		ID3D11DeviceContext* ctx = nullptr; dev->GetImmediateContext(&ctx);
 
 		float tone = g_tone, amp = g_amp;
-		if (rt->is_key_pressed(VK_F3)) amp -= 0.25f;
-		if (rt->is_key_pressed(VK_F4)) amp += 0.25f;
 		if (amp < 0) amp = 0; if (amp > 4) amp = 4;
 		if (amp != g_amp) { g_amp = amp; log("dlss5: amplificar x%.2f", amp); }
 		float keep = g_keep;
-		if (rt->is_key_pressed(VK_F9)) keep -= 0.25f;
-		if (rt->is_key_pressed(VK_F10)) keep += 0.25f;
 		if (keep < 0) keep = 0; if (keep > 1) keep = 1;
 		if (keep != g_keep) { g_keep = keep; log("dlss5: color de DLSS 5 %.2f", keep); }
 		if (rt->is_key_pressed(VK_F5)) { g_split = !g_split; log("dlss5: pantalla partida %s", g_split ? "ON" : "OFF"); }
 		if (rt->is_key_pressed(VK_F7)) { g_enabled = !g_enabled; log("dlss5: %s", g_enabled ? "ACTIVADO" : "desactivado"); }
+		shaders_por_fotograma(rt);
 		if (rt->is_key_pressed(VK_F11)) { g_left = g_burst; g_wait = 0; log("dlss5: ráfaga de %d parejas", g_burst); }
 		g_frame++;
 		bool dump = false;
@@ -226,6 +235,7 @@ namespace
 		bb->Release();  // el swapchain lo mantiene vivo
 		ID3D11Texture2D* bbt = nullptr; bb->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&bbt);
 		D3D11_TEXTURE2D_DESC bd; bbt->GetDesc(&bd); bbt->Release();  // el swapchain lo mantiene vivo
+		if (const char* bn = barrido_nombre()) { dump_to(dev, ctx, bbt, bn); barrido_hecho(); }
 
 		if (g_enabled && (bd.Width != g_w || bd.Height != g_h)) {
 			stop_server();
@@ -278,9 +288,31 @@ namespace
 // Diagnóstico de formatos (Fase 0 de shaders): anota en ReShade.log cada combinación nueva de formato y uso
 // de las texturas y vistas que crea el juego. Si aparecen formatos *_SRGB, el juego trabaja en lineal.
 static std::set<uint32_t> g_vistos;
-static void on_init_resource(device*, const resource_desc& d, const subresource_data*, resource_usage usage, resource r)
+// ---- Texturas por dibujo (F12): qué textura lleva cada pixel shader ----
+// Huella de la textura = FNV-1a de sus datos iniciales (la misma información que tiene el .arc).
+// Por cada dibujo se anota la pareja (pixel shader, textura de la ranura t0).
+struct TexInfo { uint64_t hash = 0; uint32_t w = 0, h = 0; uint32_t uso = 0xFFFFFFFFu, fmt = 0xFFFFFFFFu; };
+struct TexUse { uint32_t draws = 0; uint64_t indices = 0; uint32_t w = 0, h = 0; uint32_t uso = 0xFFFFFFFFu, fmt = 0xFFFFFFFFu; };
+static std::mutex g_tm;
+static std::map<uint64_t, uint32_t> g_map_n;                        // recurso -> veces mapeado (más de 1 = dinámica)
+static std::map<uint64_t, TexInfo> g_tex_of;                        // recurso -> huella y tamaño
+static uint64_t g_srv_now[128] = {};                                // recurso enlazado a cada ranura de pixel shader
+static std::map<std::pair<std::pair<uint64_t, uint64_t>, uint32_t>, TexUse> g_tex_use;  // ((pixel shader, textura), ranura) -> dibujos
+static int g_tex_state = 0;                                         // 0 nada, 1 pedido, 2 contando
+static uint64_t hash_datos(const void* d, size_t n)
+{
+	uint64_t h = 1469598103934665603ull; const uint8_t* b = (const uint8_t*)d;
+	for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+	return h;
+}
+static void on_init_resource(device*, const resource_desc& d, const subresource_data* sd, resource_usage usage, resource r)
 {
 	if (d.type != resource_type::texture_2d) return;
+	{
+		TexInfo ti; ti.w = d.texture.width; ti.h = d.texture.height; ti.uso = (uint32_t)d.usage; ti.fmt = (uint32_t)d.texture.format;
+		if (sd && sd->data && sd->row_pitch) { size_t n = format_slice_pitch(d.texture.format, sd->row_pitch, d.texture.height); if (n <= (32u << 20)) ti.hash = hash_datos(sd->data, n); }
+		std::lock_guard<std::mutex> l(g_tm); g_tex_of[r.handle] = ti; g_map_n.erase(r.handle);
+	}
 	uint32_t k = ((uint32_t)d.texture.format << 16) | ((uint32_t)d.usage & 0xFFFF);
 	if (g_vistos.insert(k).second)
 		log("dlss5: textura formato %u uso 0x%x %ux%u", (unsigned)d.texture.format, (unsigned)d.usage, d.texture.width, d.texture.height);
@@ -290,6 +322,314 @@ static void on_init_resource_view(device*, resource, resource_usage usage, const
 	uint32_t k = 0x80000000u | ((uint32_t)d.format << 16) | ((uint32_t)usage & 0xFFFF);
 	if (g_vistos.insert(k).second)
 		log("dlss5: vista formato %u uso 0x%x", (unsigned)d.format, (unsigned)usage);
+}
+
+// ---- Shaders del juego (Fase 1) ----
+// Cada pixel shader se identifica por una huella FNV-1a de 64 bits de su bytecode original.
+// F2: cuenta qué pixel shaders dibujan el fotograma siguiente; los anota en ReShade.log y guarda su bytecode
+//      en <DumpDir>\\shaders\\<huella>.dxbc (para desensamblarlos).
+// Reemplazo: si existe <DumpDir>\\reemplazo\\<huella>.dxbc cuando el juego crea ese shader, se usa ese en su lugar.
+static std::mutex g_shm;
+static std::map<uint64_t, std::vector<uint8_t>> g_ps_code;   // huella -> bytecode original
+static std::map<uint64_t, uint64_t> g_ps_of;                 // pipeline -> huella
+static std::map<uint64_t, uint32_t> g_draws;                 // huella -> dibujos en el fotograma contado
+static device* g_dev = nullptr;
+static thread_local uint64_t t_last_hash = 0;
+static thread_local std::vector<uint8_t> t_repl;
+static uint64_t g_cur_ps = 0;
+static int g_count_state = 0;  // 0 nada, 1 pedido (empieza en el próximo fotograma), 2 contando
+static uint32_t g_replaced = 0;
+
+static uint64_t fnv64(const void* d, size_t n)
+{
+	uint64_t h = 1469598103934665603ull; const uint8_t* b = (const uint8_t*)d;
+	for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+	return h;
+}
+static bool on_create_pipeline(device*, pipeline_layout, uint32_t n, const pipeline_subobject* so)
+{
+	t_last_hash = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		if (so[i].type != pipeline_subobject_type::pixel_shader || !so[i].data) continue;
+		shader_desc& sd = *(shader_desc*)so[i].data;
+		if (!sd.code || !sd.code_size) continue;
+		uint64_t h = fnv64(sd.code, sd.code_size); t_last_hash = h;
+		{ std::lock_guard<std::mutex> l(g_shm); if (!g_ps_code.count(h)) g_ps_code[h].assign((const uint8_t*)sd.code, (const uint8_t*)sd.code + sd.code_size); }
+		char path[600]; snprintf(path, sizeof(path), "%s\\reemplazo\\%016llx.dxbc", g_dumpdir.c_str(), (unsigned long long)h);
+		FILE* f = fopen(path, "rb");
+		if (f) {
+			fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+			t_repl.resize(sz); fread(t_repl.data(), 1, sz, f); fclose(f);
+			sd.code = t_repl.data(); sd.code_size = t_repl.size();
+			g_replaced++; log("dlss5: shader %016llx REEMPLAZADO (%ld bytes)", (unsigned long long)h, sz);
+			return true;
+		}
+	}
+	return false;
+}
+static void on_init_pipeline(device* dev, pipeline_layout, uint32_t, const pipeline_subobject*, pipeline p)
+{
+	g_dev = dev;
+	if (t_last_hash) { std::lock_guard<std::mutex> l(g_shm); g_ps_of[p.handle] = t_last_hash; }
+	t_last_hash = 0;
+}
+static void on_destroy_pipeline(device*, pipeline p) { std::lock_guard<std::mutex> l(g_shm); g_ps_of.erase(p.handle); }
+// ---- Cambio en vivo y barrido por bits ----
+// F9: carga <DumpDir>\\vivo\\<huella>.dxbc y los usa en vivo (se cambia el shader cada vez que el juego lo usa; sin reiniciar). F4: encender/apagar.
+// F10:    barrido por bits de los shaders de objeto del último F2: fase 00 normal, 01 todos negros, 02 todos blancos,
+//         03.. un bit del número de cada shader (blanco = 1). Guarda <DumpDir>\\barrido\\fase_NN.bmp e ids.txt.
+static std::map<uint64_t, pipeline> g_live, g_sweep_ov;
+static bool g_live_on = true;
+static pipeline g_white = {}, g_black = {};
+static std::vector<uint64_t> g_ids;
+static int g_sw_phase = -1, g_sw_wait = 0, g_sw_nphase = 0;
+static char g_sw_name[600] = {};
+
+static bool leer(const std::string& path, std::vector<uint8_t>& out)
+{
+	FILE* f = fopen(path.c_str(), "rb"); if (!f) return false;
+	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); out.resize(n); fread(out.data(), 1, n, f); fclose(f); return n > 0;
+}
+static pipeline crear_ps(const std::vector<uint8_t>& code)
+{
+	pipeline p = {}; if (!g_dev || code.empty()) return p;
+	shader_desc sd = {}; sd.code = code.data(); sd.code_size = code.size();
+	pipeline_subobject so = { pipeline_subobject_type::pixel_shader, 1, &sd };
+	if (!g_dev->create_pipeline(pipeline_layout {}, 1, &so, &p)) { log("dlss5: no pude crear un shader en vivo"); p = {}; }
+	return p;
+}
+static void cargar_vivo()
+{
+	std::lock_guard<std::mutex> l(g_shm);
+	for (auto& kv : g_live) g_dev->destroy_pipeline(kv.second);
+	g_live.clear();
+	WIN32_FIND_DATAA fd; std::string dir = g_dumpdir + "\\vivo\\";
+	HANDLE h = FindFirstFileA((dir + "*.dxbc").c_str(), &fd);
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			uint64_t hash = strtoull(fd.cFileName, nullptr, 16); std::vector<uint8_t> code;
+			if (hash && leer(dir + fd.cFileName, code)) { pipeline p = crear_ps(code); if (p.handle) g_live[hash] = p; }
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+	log("dlss5: shaders en vivo cargados: %u", (unsigned)g_live.size());
+}
+static void on_bind_pipeline(command_list* cmd, pipeline_stage st, pipeline p)
+{
+	if (((uint32_t)st & (uint32_t)pipeline_stage::pixel_shader) == 0) return;
+	pipeline ov = {};
+	{
+		std::lock_guard<std::mutex> l(g_shm); auto it = g_ps_of.find(p.handle); g_cur_ps = it == g_ps_of.end() ? 0 : it->second;
+		if (g_cur_ps) {
+			auto s2 = g_sweep_ov.find(g_cur_ps);
+			if (s2 != g_sweep_ov.end()) ov = s2->second;
+			else if (g_live_on) { auto v = g_live.find(g_cur_ps); if (v != g_live.end()) ov = v->second; }
+		}
+	}
+	if (ov.handle) cmd->bind_pipeline(pipeline_stage::pixel_shader, ov);
+}
+static bool es_de_objeto(uint64_t h)
+{
+	auto it = g_ps_code.find(h); if (it == g_ps_code.end()) return false;
+	static const char k[] = "SV_IsFrontFace";
+	return std::search(it->second.begin(), it->second.end(), k, k + sizeof(k) - 1) != it->second.end();
+}
+static void barrido_fase()
+{
+	std::lock_guard<std::mutex> l(g_shm); g_sweep_ov.clear();
+	int f = g_sw_phase;
+	for (size_t i = 0; i < g_ids.size(); i++) {
+		if (f == 0) break;
+		bool blanco = f == 2 ? true : f == 1 ? false : (((i + 1) >> (f - 3)) & 1) != 0;
+		g_sweep_ov[g_ids[i]] = blanco ? g_white : g_black;
+	}
+}
+static void barrido_iniciar()
+{
+	if (!g_dev) return;
+	std::vector<uint8_t> w, b;
+	if (!g_white.handle && leer(g_dumpdir + "\\blanco.dxbc", w)) g_white = crear_ps(w);
+	if (!g_black.handle && leer(g_dumpdir + "\\negro.dxbc", b)) g_black = crear_ps(b);
+	if (!g_white.handle || !g_black.handle) { log("dlss5: barrido: faltan blanco.dxbc / negro.dxbc en DumpDir"); return; }
+	g_ids.clear();
+	{ std::lock_guard<std::mutex> l(g_shm); for (auto& kv : g_draws) if (kv.first && es_de_objeto(kv.first)) g_ids.push_back(kv.first); }
+	if (g_ids.empty()) { log("dlss5: barrido: pulsa F2 antes (lista de shaders vacía)"); return; }
+	int bits = 0; while ((1u << bits) <= g_ids.size()) bits++;
+	g_sw_nphase = 3 + bits;
+	std::string dir = g_dumpdir + "\\barrido"; CreateDirectoryA(dir.c_str(), nullptr);
+	FILE* f = fopen((dir + "\\ids.txt").c_str(), "w");
+	if (f) { for (size_t i = 0; i < g_ids.size(); i++) fprintf(f, "%u %016llx\n", (unsigned)(i + 1), (unsigned long long)g_ids[i]); fclose(f); }
+	g_sw_phase = 0; g_sw_wait = 4; barrido_fase();
+	log("dlss5: barrido de %u shaders de objeto en %d fases", (unsigned)g_ids.size(), g_sw_nphase);
+}
+static void barrido_tick()
+{
+	if (g_sw_phase < 0 || g_sw_name[0]) return;
+	if (--g_sw_wait > 0) return;
+	snprintf(g_sw_name, sizeof(g_sw_name), "%s\\barrido\\fase_%02d.bmp", g_dumpdir.c_str(), g_sw_phase);
+}
+static const char* barrido_nombre() { return g_sw_name[0] ? g_sw_name : nullptr; }
+static void barrido_hecho()
+{
+	g_sw_name[0] = 0;
+	if (++g_sw_phase >= g_sw_nphase) { g_sw_phase = -1; std::lock_guard<std::mutex> l(g_shm); g_sweep_ov.clear(); log("dlss5: barrido terminado"); return; }
+	g_sw_wait = 4; barrido_fase();
+}
+static void contar() { if (g_count_state == 2) { std::lock_guard<std::mutex> l(g_shm); g_draws[g_cur_ps]++; } }
+// Texturas que el juego rellena con Map/Unmap: se toma la huella al desmapear (datos completos).
+static std::map<uint64_t, std::pair<const uint8_t*, uint32_t>> g_mapped;
+static void on_map_texture_region(device* dev, resource r, uint32_t sub, const subresource_box* box, map_access, subresource_data* data)
+{
+	if (sub != 0 || (box && (box->left != 0 || box->top != 0))) return;
+	resource_desc d = dev->get_resource_desc(r);
+	if (d.type != resource_type::texture_2d || !data || !data->data) return;
+	std::lock_guard<std::mutex> l(g_tm);
+	g_mapped[r.handle] = { (const uint8_t*)data->data, data->row_pitch };
+}
+static void on_unmap_texture_region(device* dev, resource r, uint32_t sub)
+{
+	if (sub != 0) return;
+	std::pair<const uint8_t*, uint32_t> m;
+	{ std::lock_guard<std::mutex> l(g_tm); auto it = g_mapped.find(r.handle); if (it == g_mapped.end()) return; m = it->second; g_mapped.erase(it); }
+	resource_desc d = dev->get_resource_desc(r);
+	{ std::lock_guard<std::mutex> l(g_tm); if (++g_map_n[r.handle] > 1) return; }   // dinámica: no se rehashea cada fotograma
+	size_t n = format_slice_pitch(d.texture.format, m.second, d.texture.height);
+	if (n == 0 || n > (16u << 20)) return;
+	uint64_t h = hash_datos(m.first, n);
+	std::lock_guard<std::mutex> l(g_tm);
+	TexInfo& ti = g_tex_of[r.handle]; ti.w = d.texture.width; ti.h = d.texture.height; ti.hash = h;
+}
+// Texturas rellenadas por copia (CopyResource/CopySubresourceRegion) desde otra que sí tiene huella: la copia hereda la huella.
+static void propagar_huella(device* dev, resource src, resource dst)
+{
+	if (src.handle == dst.handle) return;
+	resource_desc dd = dev->get_resource_desc(dst);
+	if (dd.type != resource_type::texture_2d) return;
+	std::lock_guard<std::mutex> l(g_tm);
+	auto it = g_tex_of.find(src.handle); if (it == g_tex_of.end() || !it->second.hash) return;
+	TexInfo& t = g_tex_of[dst.handle]; t.w = dd.texture.width; t.h = dd.texture.height;
+	if (!t.hash) t.hash = it->second.hash;
+}
+static bool on_copy_resource(command_list* cmd, resource src, resource dst)
+{
+	propagar_huella(cmd->get_device(), src, dst);
+	return false;
+}
+static bool on_copy_texture_region(command_list* cmd, resource src, uint32_t src_sub, const subresource_box* sb, resource dst, uint32_t dst_sub, const subresource_box* db, filter_mode)
+{
+	if (src_sub == 0 && dst_sub == 0 && !sb && !db) propagar_huella(cmd->get_device(), src, dst);
+	return false;
+}
+// Texturas que el juego crea vacías y rellena después (UpdateSubresource): se toma la huella al subir los datos completos.
+static bool on_update_texture_region(device* dev, const subresource_data& data, resource dest, uint32_t sub, const subresource_box* box)
+{
+	if (sub != 0 || !data.data || !data.row_pitch) return false;
+	resource_desc d = dev->get_resource_desc(dest);
+	if (d.type != resource_type::texture_2d) return false;
+	if (box && (box->left != 0 || box->top != 0 || box->right < d.texture.width || box->bottom < d.texture.height)) return false;
+	size_t n = format_slice_pitch(d.texture.format, data.row_pitch, d.texture.height);
+	if (n == 0 || n > (32u << 20)) return false;
+	{ std::lock_guard<std::mutex> l(g_tm); if (++g_map_n[dest.handle] > 1) return false; }   // subida repetida: dinámica
+	uint64_t h = hash_datos(data.data, n);
+	std::lock_guard<std::mutex> l(g_tm);
+	TexInfo& ti = g_tex_of[dest.handle]; ti.w = d.texture.width; ti.h = d.texture.height; ti.hash = h;
+	return false;
+}
+static void contar_tex(uint64_t indices)
+{
+	if (g_tex_state != 2) return;
+	std::lock_guard<std::mutex> l(g_tm);
+	for (uint32_t slot = 0; slot < 8; slot++) {   // ranuras t0..t7
+		uint64_t res = g_srv_now[slot];
+		if (!res && slot > 0) continue;
+		TexInfo ti; auto it = g_tex_of.find(res); if (it != g_tex_of.end()) ti = it->second;
+		uint64_t key = ti.hash ? ti.hash : (0x8000000000000000ull | res);
+		TexUse& u = g_tex_use[{ { g_cur_ps, key }, slot }]; u.draws++; u.indices += indices; u.w = ti.w; u.h = ti.h; u.uso = ti.uso; u.fmt = ti.fmt;
+	}
+}
+static void on_push_descriptors(command_list* cmd, shader_stage stages, pipeline_layout, uint32_t, const descriptor_table_update& up)
+{
+	if (((uint32_t)stages & (uint32_t)shader_stage::pixel) == 0) return;
+	if (up.type != descriptor_type::shader_resource_view || !up.descriptors) return;
+	const resource_view* v = (const resource_view*)up.descriptors;
+	device* dev = cmd->get_device();
+	std::lock_guard<std::mutex> l(g_tm);
+	for (uint32_t i = 0; i < up.count; i++) {
+		uint32_t s = up.binding + up.array_offset + i; if (s >= 128) continue;
+		if (!v[i].handle) { g_srv_now[s] = 0; continue; }   // ranura desenlazada: el juego pasa vistas vacías
+		g_srv_now[s] = dev->get_resource_from_view(v[i]).handle;
+	}
+}
+static void volcar_texturas()
+{
+	std::string dir = g_dumpdir + "\\texturas"; CreateDirectoryA(dir.c_str(), nullptr);
+	std::vector<std::pair<uint32_t, std::pair<std::pair<uint64_t, uint64_t>, uint32_t>>> v;
+	{ std::lock_guard<std::mutex> l(g_tm); for (auto& kv : g_tex_use) v.push_back({ kv.second.draws, kv.first }); }
+	std::sort(v.rbegin(), v.rend());
+	char path[600]; snprintf(path, sizeof(path), "%s\\fotograma_%07u.txt", dir.c_str(), (unsigned)g_frame);
+	FILE* f = fopen(path, "w"); if (!f) return;
+	fprintf(f, "pixel_shader textura ranura w h dibujos indices uso formato\n");
+	{
+		std::lock_guard<std::mutex> l(g_tm);
+		for (auto& e : v) { const TexUse& u = g_tex_use[e.second]; fprintf(f, "%016llx %016llx %u %u %u %u %llu %08x %u\n", (unsigned long long)e.second.first.first, (unsigned long long)e.second.first.second, (unsigned)e.second.second, u.w, u.h, u.draws, (unsigned long long)u.indices, (unsigned)u.uso, (unsigned)u.fmt); }
+	}
+	fclose(f);
+	log("dlss5: texturas: %u parejas shader-textura -> %s", (unsigned)v.size(), path);
+}
+static bool on_draw(command_list*, uint32_t vertex_count, uint32_t, uint32_t, uint32_t) { contar(); contar_tex(vertex_count); return false; }
+static bool on_draw_indexed(command_list*, uint32_t index_count, uint32_t, uint32_t, int32_t, uint32_t) { contar(); contar_tex(index_count); return false; }
+
+// se llama una vez por fotograma (en on_finish_effects)
+static void shaders_por_fotograma(effect_runtime* rt)
+{
+	if (!g_dev) g_dev = rt->get_device();
+	static bool cargado = false; if (!cargado && g_dev) { cargado = true; cargar_vivo(); }
+	if (rt->is_key_pressed(VK_F9)) cargar_vivo();
+	if (rt->is_key_pressed(VK_F4)) { g_live_on = !g_live_on; log("dlss5: shaders propios %s", g_live_on ? "ENCENDIDOS" : "apagados"); }
+	if (rt->is_key_pressed(VK_F10) && g_sw_phase < 0) barrido_iniciar();
+	barrido_tick();
+	if (rt->is_key_pressed(VK_F12) && g_tex_state == 0) { g_tex_state = 1; log("dlss5: contando texturas del próximo fotograma"); }
+	if (g_tex_state == 1) { std::lock_guard<std::mutex> l(g_tm); g_tex_use.clear(); g_tex_state = 2; }
+	else if (g_tex_state == 2) { g_tex_state = 0; volcar_texturas(); }
+	if (rt->is_key_pressed(VK_F2) && g_count_state == 0) { g_count_state = 1; log("dlss5: contando shaders del próximo fotograma"); return; }
+	if (g_count_state == 1) { std::lock_guard<std::mutex> l(g_shm); g_draws.clear(); g_count_state = 2; return; }
+	if (g_count_state == 2) {
+		g_count_state = 0;
+		std::vector<std::pair<uint32_t, uint64_t>> v;
+		{ std::lock_guard<std::mutex> l(g_shm); for (auto& kv : g_draws) v.push_back({ kv.second, kv.first }); }
+		std::sort(v.rbegin(), v.rend());
+		std::string dir = g_dumpdir + "\\shaders"; CreateDirectoryA(dir.c_str(), nullptr);
+		log("dlss5: === fotograma contado: %u pixel shaders distintos ===", (unsigned)v.size());
+		for (auto& e : v) {
+			log("dlss5: ps %016llx  %u dibujos", (unsigned long long)e.second, e.first);
+			std::lock_guard<std::mutex> l(g_shm); auto it = g_ps_code.find(e.second); if (it == g_ps_code.end()) continue;
+			char path[600]; snprintf(path, sizeof(path), "%s\\%016llx.dxbc", dir.c_str(), (unsigned long long)e.second);
+			FILE* f = fopen(path, "wb"); if (f) { fwrite(it->second.data(), 1, it->second.size(), f); fclose(f); }
+		}
+	}
+}
+
+// Cartel de estado siempre visible (arriba a la derecha). Se dibuja después de las capturas F11, así que no sale en ellas.
+static void linea(const char* nombre, bool on, const char* extra = "")
+{
+	ImGui::TextUnformatted(nombre); ImGui::SameLine(190);
+	ImGui::TextColored(on ? ImVec4(0.46f, 0.73f, 0.0f, 1) : ImVec4(0.95f, 0.3f, 0.3f, 1), "%s%s", on ? "ENCENDIDO" : "apagado", extra);
+}
+static void on_overlay(effect_runtime* rt)
+{
+	ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 12, 12), ImGuiCond_Always, ImVec2(1, 0));
+	ImGui::SetNextWindowBgAlpha(0.6f);
+	const ImGuiWindowFlags fl = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+		ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+	if (ImGui::Begin("##estado_dmc4", nullptr, fl)) {
+		linea("DLSS 5 (F7)", g_enabled && g_ctl && g_ctl->server_ready);
+		effect_technique t = rt->find_technique("qUINT_mxao.fx", "MXAO");
+		linea("SSAO (F3)", t.handle != 0 && rt->get_technique_state(t));
+		char extra[32]; snprintf(extra, sizeof(extra), "  (%u)", (unsigned)g_live.size());
+		linea("Shaders propios (F4)", g_live_on && !g_live.empty(), extra);
+		if (g_sw_phase >= 0) ImGui::TextUnformatted("Barrido en curso...");
+	}
+	ImGui::End();
 }
 
 static void draw_panel(effect_runtime* rt)
@@ -344,8 +684,21 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, LPVOID)
 		reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_runtime);
 		reshade::register_event<reshade::addon_event::reshade_finish_effects>(on_finish_effects);
 		reshade::register_overlay("DLSS 5", draw_panel);
+		reshade::register_event<reshade::addon_event::reshade_overlay>(on_overlay);
 		reshade::register_event<reshade::addon_event::init_resource>(on_init_resource);
 		reshade::register_event<reshade::addon_event::init_resource_view>(on_init_resource_view);
+		reshade::register_event<reshade::addon_event::create_pipeline>(on_create_pipeline);
+		reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
+		reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
+		reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
+		reshade::register_event<reshade::addon_event::draw>(on_draw);
+		reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
+		reshade::register_event<reshade::addon_event::push_descriptors>(on_push_descriptors);
+		reshade::register_event<reshade::addon_event::update_texture_region>(on_update_texture_region);
+		reshade::register_event<reshade::addon_event::map_texture_region>(on_map_texture_region);
+		reshade::register_event<reshade::addon_event::unmap_texture_region>(on_unmap_texture_region);
+		reshade::register_event<reshade::addon_event::copy_resource>(on_copy_resource);
+		reshade::register_event<reshade::addon_event::copy_texture_region>(on_copy_texture_region);
 		break;
 	case DLL_PROCESS_DETACH:
 		stop_server();

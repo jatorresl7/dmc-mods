@@ -1,0 +1,33 @@
+#!/bin/bash
+# Compila los reemplazos de escenario (MODO 1 = versión nueva) y los deja en ~/captures/dmc4/dual/vivo/,
+# que el addon carga al arrancar el juego o con F9. F4 enciende/apaga. MODO=0 (copia de Capcom) o 2 (pantalla partida).
+# Uso: instalar_vivo.sh [MODO]
+set -e
+MODO=${1:-1}
+R=$(cd "$(dirname "$0")" && pwd)/reemplazos
+W=${TMPDIR:-/tmp}/dmc4_vivo_build; mkdir -p "$W"
+P="$HOME/.local/share/Steam/steamapps/common/Proton - Experimental/files"
+export WINEPREFIX=${WINEPREFIX:-$W/pfx} WINEDEBUG=-all WINEDLLOVERRIDES="d3dcompiler_47=n;mscoree,mshtml="
+V=~/captures/dmc4/dual/vivo; mkdir -p "$V"
+cp "$(dirname "$0")/compilar.exe" "$W/"
+# d3dcompiler_47.dll de Microsoft (no se publica): copiarla a mano junto a compilar.exe si falta
+[ -f "$W/d3dcompiler_47.dll" ] || cp "$HOME/.local/share/Steam/steamapps/common/Special Edition/d3dcompiler_47.dll" "$W/" 2>/dev/null || true
+# huella : archivo : defines extra
+LISTA="
+2245a36a6d7a9c67:roca_fondo_2245a36a.hlsl:
+d1be460138b1e159:roca_rugosidad_ao.hlsl:
+03b1a452d5194067:roca_rugosidad_ao.hlsl:
+51a84e597fe0d1a0:suelo_hojas.hlsl:#define VARIANTE 1
+caef0ce4162dbc1a:suelo_hojas.hlsl:#define VARIANTE 1
+ba7b89055fbb37ef:suelo_hojas.hlsl:#define VARIANTE 2
+72210656ac54cf20:suelo_hojas.hlsl:#define VARIANTE 3
+a5d4c563949e02a5:hojas_a5d4c563.hlsl:
+3798639326289812:copas_37986393.hlsl:
+"
+echo "$LISTA" | while IFS=: read -r h f d; do
+  [ -z "$h" ] && continue
+  { echo "#define MODO $MODO"; [ -n "$d" ] && echo "$d"; cat "$R/$f"; } > "$W/$h.hlsl"
+  (cd "$W" && "$P/bin/wine" compilar.exe "$h.hlsl" "$h.dxbc" ps_4_0 2>&1 | grep -v ntsync | tail -1)
+  cp "$W/$h.dxbc" "$V/"
+done
+ls "$V"

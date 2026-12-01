@@ -1,0 +1,68 @@
+# Materiales del escenario (DMC4 SE, jungla st300)
+
+Cómo se obtuvo: F12 en el addon (`dlss5_live`) vuelca, por pixel shader, la textura enlazada en t0..t7 con su huella
+(FNV-1a de mip0). `herramientas/texturas/indice2.py` indexa los .arc (formatos .tex: 0x13 DXT1, 0x17 DXT5,
+0x19 BC4 = DXGI 80, 0x1f BC5 = DXGI 84) y `tabla_materiales.py` cruza huella+tamaño con el índice.
+Fuente de esta tabla: `fotograma_0017321.txt`.
+
+## Ranuras de los shaders de escenario (ej. d1be4601, roca con musgo)
+| ranura | nombre en el shader | qué es |
+|---|---|---|
+| t0 | tLightMaskMap | búfer 1920x1080 con la luz/sombra ya calculadas (pasada previa) |
+| t1 | tNormalMap | `_NM` (BC5) |
+| t2 | tAlbedoMap | `_BM` (DXT1) |
+| t3 | tGlobalEnvMap | cubemap de reflejo (huella 9f3add6e, sin nombre) |
+| t4 | tSpecularMap | `_MM` (BC4, un canal: intensidad especular) |
+
+Ojo: el juego no desenlaza ranuras altas; una textura en t2..t5 puede ser un resto de otro dibujo. Mirar siempre las
+ranuras declaradas en el .asm del shader.
+
+## Qué pinta cada shader (comprobado pintándolos en vivo)
+| shader | qué es en pantalla | texturas |
+|---|---|---|
+| 2245a36a | paredes/acantilados de fondo | w00_NM (t0), w00_BM (t1) — shader sin búfer de luz |
+| d1be4601 | roca grande con musgo, tronco | w04_NM/BM/MM, treeskin01_NM/BM/MM |
+| 75e3de82 | rocas cercanas al camino | w00_NM/BM, gake03_NM/BM |
+| 03b1a452 | arco de las ruinas | wb00_NM/BM/MM |
+| 51a84e59 | suelo de tierra y musgo | g00/g01/g001_BM, treeskin00_BM |
+| 72210656 | camino | g00_BM, g001_AM |
+| a9723028, caef0ce4 | raíces, troncos de palmera | skin00_BM |
+| b5c5622d, e2feb3cb, a5d4c563, 37986393 | hierba, hojas, plantas (_NUKI = recorte alfa) | kusa, grass, leaf, banana, sida |
+| ec5cef45, 0ed5bd70 | Nero (cuerpo, pelo) | pl000_*_NM/BM |
+
+## Hallazgo
+`w04_MM` está casi negro (media 3/255): el juego trata la roca como mate total. No hay rugosidad ni AO en las
+texturas originales; hay que generarlas.
+
+## Fase 3: rugosidad, AO y relieve (2026-12-01) — funciona
+Prueba en la jungla, todo calculado dentro del shader (sin texturas nuevas). El usuario lo aprobó: cambios sutiles
+que dan vida, como DLSS 5 en la piel. Instalar: `herramientas/shaders/instalar_vivo.sh [MODO]` (compila y copia a
+`~/captures/dmc4/dual/vivo/`; el addon los carga al arrancar o con F9; **F4 = original / nuevo**).
+
+| shader | qué pinta | archivo | qué hace |
+|---|---|---|---|
+| 2245a36a | pared gigante de fondo y rocas grandes | `roca_fondo_2245a36a.hlsl` | sol de los SH, AO de cavidad, brillo GGX débil; fuerza según la niebla (cerca ×1, lejos ×2 y niebla ×0.75) |
+| d1be4601, 03b1a452 | roca con musgo, troncos, arco de ruinas | `roca_rugosidad_ao.hlsl` | lo mismo + relieve dentro de la sombra (antes color plano) + reflejo según rugosidad |
+| 51a84e59, caef0ce4, 72210656 | suelo, troncos de palmera, camino | `suelo_hojas.hlsl` (VARIANTE 1/3) | sin mapa de normales: normal fabricada de la luminancia del color (marco tangente por derivadas) |
+| ba7b8905 | plantas, bananos | `suelo_hojas.hlsl` (VARIANTE 2) | sol con más contraste + luz transmitida a contraluz |
+| a5d4c563 | hojas (SH, sin sombra) | `hojas_a5d4c563.hlsl` | igual que ba7b8905 |
+| 37986393 | copas de árboles | `copas_37986393.hlsl` | luz horneada en el vértice: oclusión completa, AO de textura, refuerzo de sol muy suave |
+
+Método común: el juego solo ilumina con armónicos esféricos (luz suave) + máscara de sombra, por eso todo se ve
+plano. Se separa el sol de la banda 1 de los SH y se sustituye su parte suave por un coseno recortado con la misma
+energía media (Sloan 2008; Ramamoorthi y Hanrahan 2001): `E = L + I·(max(N·d,0) − (N·d)/2 − 1/4)`, `I = 2·(E1·d)`.
+
+### Reglas aprendidas (medir con `ReShade.log`/capturas, no a ojo)
+- **Comparar con F4** (mismo fotograma, sin mover cámara) y medir con **DLSS activo** (`*_on.bmp`): media, desviación,
+  % de píxeles ≥250 (quemados) y ≤8 (negros). DLSS 5 realza encima: lo que sin DLSS se ve bien puede quemarse.
+- Los realces solo aclaran donde queda margen (`max(d,0)·(1−lum)`); oscurecer es libre pero limitado de cerca.
+- En el suelo hay que restar el término del sol con la normal geométrica, si no todo lo que mira al sol se aclara.
+- La fuerza que sirve para atravesar la niebla de lejos aplasta a negro de cerca: escalar con la niebla del punto.
+- El menú de pausa se abre a veces y estropea comparaciones; dos capturas seguidas idénticas pueden ser una pausa.
+
+### Pendiente
+- 75e3de82 (rocas cercanas al camino), luego Nero (ec5cef45; usar su `_MM`, dejar la piel casi como Capcom por DLSS 5).
+- Comprobar de nuevo la pared lejana con la fuerza por niebla; la roca cercana queda un 6 % más oscura.
+- Verificar MODO 0 = original en suelo y hojas (intentos fallidos por pausa/viento; la traducción del suelo se revisó a mano).
+- Castillo (mármol): repetir F12 → `tabla_materiales.py` allí.
+- Versión buena: mapas de AO/rugosidad generados por textura en vez de calcularlos en el shader.
