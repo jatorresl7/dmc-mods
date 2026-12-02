@@ -78,4 +78,16 @@ Idea: que el material salga de datos y no de código. Una textura extra por cada
 3. **Leer**: el shader declara `Texture2D tMaterial : register(t8)`; si `A > 0.5` usa su AO/rugosidad, si no, calcula
    como antes. MODO 3 = diagnóstico (verde = material enlazado).
 Probado con `st300-t-w00` (pared de fondo, 2245a36a): verde en el diagnóstico y AO real en la versión normal.
-Siguiente: generar en lote todos los `_BM` (falta DXT5/0x17 en el generador) y pasar los demás shaders a leer t8.
+**Estado (2026-12-02):** 124 materiales generados (jungla `room/st300.arc` + Nero `demo/player/pl000_demo*.arc`,
+316 MB). 11 shaders leen t8: pared 2245a36a, roca d1be4601, arco 03b1a452, rocas del camino 75e3de82, suelo
+51a84e59/caef0ce4, camino 72210656, plantas ba7b8905, hojas a5d4c563, copas 37986393 y **Nero ec5cef45**
+(`roca_rugosidad_ao.hlsl` con `#define NERO`: sin brillo añadido, reflejo de Capcom; piel/pelo con AO mínimo 0,8).
+Medido con DLSS en la jungla: brillo −2,5 %, quemados 2,34 % → 2,67 %, negros 3,7 % → 4,8 %.
+Ajustes que hicieron falta: AO solo en cavidades reales (percentil 60; si no, baja el brillo general un 5 %);
+contraluz de hojas y relieve del suelo solo aclaran con margen.
+
+**Siguiente:**
+1. Carga bajo demanda en el addon (hoy carga todos los `.ra` al arrancar): con todo el juego serían >10 GB en disco
+   (quedan 23 GB) y demasiada memoria de vídeo. Cargar el `.ra` cuando aparece su textura y generar por escenario.
+2. Castillo (mármol): F12 allí, `tabla_materiales.py`, traducir sus familias de shader y generar su `.arc`.
+3. Las texturas de Nero salen de `demo/player/pl000_demo*.arc` (no de `player/uPlayerNero.arc`, que solo trae armas).
