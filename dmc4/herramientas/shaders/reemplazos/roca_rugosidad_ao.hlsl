@@ -21,6 +21,16 @@ static const float RUG_PIEDRA = 0.60, RUG_MUSGO = 0.95;
 static const float F0 = 0.04;              // reflectancia de frente de un no metal
 static const float FUERZA_BRILLO = 0.35, TOPE_BRILLO = 0.12;
 
+// LIGHTMAP: enemigos con mapa de luz (548a245b, em013): tThinMap (t3, 2.ª UV) en lugar del ambiente fijo, sin
+// fDiffuseColor ni oclusión propia; reflejo t4, especular t5; tratamiento de personaje (como NERO).
+#ifdef LIGHTMAP
+#define NERO
+#define KD float3(1, 1, 1)
+#define OCC_X 1
+#else
+#define KD mat[0].xyz
+#define OCC_X occ[0].x
+#endif
 cbuffer G   : register(b0)  { float4 g[24]; }
 cbuffer HDR : register(b1)  { float4 hdr[1]; }
 cbuffer SCR : register(b2)  { float4 scr[3]; }
@@ -29,22 +39,39 @@ cbuffer VP  : register(b4)  { float4 vp[27]; }
 cbuffer MAT : register(b5)  { float4 mat[8]; }
 cbuffer LM  : register(b6)  { float4 lm[1]; }
 cbuffer AMB : register(b7)  { float4 amb[10]; }
+#ifdef LIGHTMAP
+cbuffer REF : register(b8)  { float4 refl[1]; }
+cbuffer FRS : register(b9)  { float4 frs[1]; }
+cbuffer FOG : register(b10) { float4 fog[4]; }
+#else
 cbuffer OCC : register(b8)  { float4 occ[1]; }
 cbuffer REF : register(b9)  { float4 refl[1]; }
 cbuffer FRS : register(b10) { float4 frs[1]; }
 cbuffer FOG : register(b11) { float4 fog[4]; }
+#endif
 
 SamplerState SSPoint : register(s0);
 SamplerState SSNormalMap : register(s1);
 SamplerState SSAlbedoMap : register(s2);
+#ifdef LIGHTMAP
+SamplerState SSThinMap : register(s3); Texture2D tThinMap : register(t3);
+SamplerState SSEnvMap : register(s4);
+SamplerState SSSpecularMap : register(s5);
+#else
 SamplerState SSEnvMap : register(s3);
 SamplerState SSSpecularMap : register(s4);
+#endif
 Texture2D tLightMaskMap : register(t0);
 Texture2D tNormalMap : register(t1);
 Texture2D tAlbedoMap : register(t2);
 Texture2D tMaterial : register(t8);   // material propio que enlaza el addon (R rugosidad, G AO, B altura, A hay datos)
+#ifdef LIGHTMAP
+TextureCube tGlobalEnvMap : register(t4);
+Texture2D tSpecularMap : register(t5);
+#else
 TextureCube tGlobalEnvMap : register(t3);
 Texture2D tSpecularMap : register(t4);
+#endif
 
 struct PSIn {
 	float4 pos : SV_Position;
@@ -53,6 +80,9 @@ struct PSIn {
 	float4 tan : TEXCOORD2;
 	float4 bin : TEXCOORD3;
 	float4 uv : TEXCOORD4;
+#ifdef LIGHTMAP
+	float4 uv2 : TEXCOORD5;
+#endif
 	bool front : SV_IsFrontFace;
 };
 
@@ -73,7 +103,12 @@ float4 main(PSIn i) : SV_Target
 	float3 L = float3(dot(amb[2], n4), dot(amb[3], n4), dot(amb[4], n4));
 	float4 q = N.yzzx * N.xyzz;
 	L += float3(dot(amb[5], q), dot(amb[6], q), dot(amb[7], q)) + amb[8].xyz * (N.x * N.x - N.y * N.y);
-	L += amb[0].xyz;
+#ifdef LIGHTMAP
+	float3 amb0 = tThinMap.Sample(SSThinMap, i.uv2.xy).x * amb[0].w * g[22].xyz;   // luz precalculada (fLightMapScale)
+#else
+	float3 amb0 = amb[0].xyz;
+#endif
+	L += amb0;
 	float3 sombraCol = g[15].xyz;
 
 	// --- máscara de sombra ---
@@ -97,7 +132,7 @@ float4 main(PSIn i) : SV_Target
 	float4 albS = tAlbedoMap.Sample(SSAlbedoMap, i.uv.xy);
 	float3 alb = albS.rgb * g[3].xyz;
 
-	float3 capcom = alb * (lerp(L * mat[0].xyz, sombraCol, s) * occ[0].x) + env;
+	float3 capcom = alb * (lerp(L * KD, sombraCol, s) * OCC_X) + env;
 
 	// ================= nueva =================
 	// 1) relieve: sol sacado de los SH
@@ -106,7 +141,7 @@ float4 main(PSIn i) : SV_Target
 	float3 Is = max(2 * mul(E1, sd), 0);
 	float nd = dot(N, sd);
 	float3 dE = FUERZA_RELIEVE * Is * (saturate(nd) - 0.5 * nd - 0.25);
-	float margen = 1 - saturate(lum(alb * L * mat[0].xyz * occ[0].x) * 1.4);   // solo aclara donde queda margen (DLSS 5)
+	float margen = 1 - saturate(lum(alb * L * KD * OCC_X) * 1.4);   // solo aclara donde queda margen (DLSS 5)
 	float3 E = max(L + max(dE, 0) * margen + min(dE, 0), 0);
 
 	// 2) AO de cavidad: el color frente a su versión borrosa (4 mips más arriba)
@@ -126,10 +161,10 @@ float4 main(PSIn i) : SV_Target
 	float4 g4 = float4(n, 1);
 	float3 Lg = float3(dot(amb[2], g4), dot(amb[3], g4), dot(amb[4], g4));
 	float4 qg = n.yzzx * n.xyzz;
-	Lg += float3(dot(amb[5], qg), dot(amb[6], qg), dot(amb[7], qg)) + amb[8].xyz * (n.x * n.x - n.y * n.y) + amb[0].xyz;
+	Lg += float3(dot(amb[5], qg), dot(amb[6], qg), dot(amb[7], qg)) + amb[8].xyz * (n.x * n.x - n.y * n.y) + amb0;
 	float rel = clamp(pow(max(lum(L), 1e-4) / max(lum(Lg), 1e-4), 3), 0.6, 1.5);
 	float3 sombraR = sombraCol * lerp(1, rel, FUERZA_SOMBRA);
-	float3 dif = lerp(E * mat[0].xyz * ao, sombraR * ao, s) * occ[0].x;
+	float3 dif = lerp(E * KD * ao, sombraR * ao, s) * OCC_X;
 
 	// brillo GGX del sol, débil y con tope, solo fuera de sombra
 	float3 V = -I, H = normalize(sd + V);

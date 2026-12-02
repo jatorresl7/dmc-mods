@@ -26,6 +26,7 @@ a5d4c563949e02a5:hojas_a5d4c563.hlsl:
 75e3de826c793245:roca_camino_75e3de82.hlsl:
 ec5cef4536f5b7a1:roca_rugosidad_ao.hlsl:#define NERO
 2f6944ab505ce38f:roca_rugosidad_ao.hlsl:#define NERO
+548a245b72b83095:roca_rugosidad_ao.hlsl:#define LIGHTMAP
 11b459f0d7ae4ce9:suelo_hojas.hlsl:#define VARIANTE 2
 2ed66d0b91dc8f9f:suelo_hojas.hlsl:#define VARIANTE 2
 fc441944815d7862:suelo_hojas.hlsl:#define VARIANTE 2
