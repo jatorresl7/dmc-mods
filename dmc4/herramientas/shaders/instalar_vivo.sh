@@ -25,6 +25,13 @@ a5d4c563949e02a5:hojas_a5d4c563.hlsl:
 3798639326289812:copas_37986393.hlsl:
 75e3de826c793245:roca_camino_75e3de82.hlsl:
 ec5cef4536f5b7a1:roca_rugosidad_ao.hlsl:#define NERO
+2f6944ab505ce38f:roca_rugosidad_ao.hlsl:#define NERO
+11b459f0d7ae4ce9:suelo_hojas.hlsl:#define VARIANTE 2
+2ed66d0b91dc8f9f:suelo_hojas.hlsl:#define VARIANTE 2
+fc441944815d7862:suelo_hojas.hlsl:#define VARIANTE 2
+b13e4f61ae0db500:suelo_hojas.hlsl:#define VARIANTE 1
+d3615ad736ba1c24:copas_37986393.hlsl:
+b7f506a7ccd818e4:roca_luzdin_b7f506a7.hlsl:
 "
 echo "$LISTA" | while IFS=: read -r h f d; do
   [ -z "$h" ] && continue
