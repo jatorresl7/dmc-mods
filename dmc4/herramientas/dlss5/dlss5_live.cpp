@@ -291,7 +291,8 @@ static std::set<uint32_t> g_vistos;
 // ---- Texturas por dibujo (F12): qué textura lleva cada pixel shader ----
 // Huella de la textura = FNV-1a de sus datos iniciales (la misma información que tiene el .arc).
 // Por cada dibujo se anota la pareja (pixel shader, textura de la ranura t0).
-struct TexInfo { uint64_t hash = 0; uint32_t w = 0, h = 0; uint32_t uso = 0xFFFFFFFFu, fmt = 0xFFFFFFFFu; };
+struct TexInfo { uint64_t hash = 0; uint32_t w = 0, h = 0; uint32_t uso = 0xFFFFFFFFu, fmt = 0xFFFFFFFFu; bool ref_mat = false; };
+static bool material_ref(uint64_t hash, int delta);   // carga/libera el material propio de esa textura (más abajo)
 struct TexUse { uint32_t draws = 0; uint64_t indices = 0; uint32_t w = 0, h = 0; uint32_t uso = 0xFFFFFFFFu, fmt = 0xFFFFFFFFu; };
 static std::mutex g_tm;
 static std::map<uint64_t, uint32_t> g_map_n;                        // recurso -> veces mapeado (más de 1 = dinámica)
@@ -311,6 +312,7 @@ static void on_init_resource(device*, const resource_desc& d, const subresource_
 	{
 		TexInfo ti; ti.w = d.texture.width; ti.h = d.texture.height; ti.uso = (uint32_t)d.usage; ti.fmt = (uint32_t)d.texture.format;
 		if (sd && sd->data && sd->row_pitch) { size_t n = format_slice_pitch(d.texture.format, sd->row_pitch, d.texture.height); if (n <= (32u << 20)) ti.hash = hash_datos(sd->data, n); }
+		if (ti.hash) ti.ref_mat = material_ref(ti.hash, +1);
 		std::lock_guard<std::mutex> l(g_tm); g_tex_of[r.handle] = ti; g_map_n.erase(r.handle);
 	}
 	uint32_t k = ((uint32_t)d.texture.format << 16) | ((uint32_t)d.usage & 0xFFFF);
@@ -439,26 +441,55 @@ static bool crear_tex_rgba(uint32_t w, uint32_t h, uint32_t mips, const uint8_t*
 	}
 	return true;
 }
+static std::set<uint64_t> g_mat_disp;          // huellas con archivo .ra en disco
+static std::map<uint64_t, int> g_mat_ref;      // huella -> texturas del juego vivas con esa huella
+static void mat_liberar(MatTex& t) { if (t.srv.handle) g_dev->destroy_resource_view(t.srv); if (t.res.handle) g_dev->destroy_resource(t.res); t = {}; }
+// Lee <huella>.ra y crea la textura. Llamar con g_mm tomado.
+static bool mat_cargar(uint64_t hash)
+{
+	if (g_mat.count(hash)) return true;
+	if (!g_dev || !g_mat_disp.count(hash)) return false;
+	char nombre[64]; snprintf(nombre, sizeof(nombre), "%016llx.ra", (unsigned long long)hash);
+	std::vector<uint8_t> f;
+	if (!leer(g_dumpdir + "\\materiales\\" + nombre, f) || f.size() < 16 || memcmp(f.data(), "RA01", 4) != 0) { g_mat_disp.erase(hash); return false; }
+	uint32_t w, hh, mips; memcpy(&w, &f[4], 4); memcpy(&hh, &f[8], 4); memcpy(&mips, &f[12], 4);
+	size_t need = 0; for (uint32_t m = 0; m < mips; m++) need += (size_t)(std::max)(1u, w >> m) * (std::max)(1u, hh >> m) * 4;
+	if (!w || !hh || !mips || mips > 16 || f.size() < 16 + need) { log("dlss5: material mal formado: %s", nombre); g_mat_disp.erase(hash); return false; }
+	MatTex t; if (!crear_tex_rgba(w, hh, mips, &f[16], t)) return false;
+	g_mat[hash] = t; return true;
+}
+// +1 al crear una textura del juego con esa huella (carga el material si hay), -1 al destruirla (lo libera en 0).
+// Devuelve true si la huella tiene material (para que la destrucción descuente).
+static bool material_ref(uint64_t hash, int delta)
+{
+	std::lock_guard<std::mutex> l(g_mm);
+	if (!g_mat_disp.count(hash) && !g_mat.count(hash)) return false;
+	int& n = g_mat_ref[hash]; n += delta;
+	if (delta > 0 && n == 1) mat_cargar(hash);
+	if (n <= 0) { g_mat_ref.erase(hash); auto it = g_mat.find(hash); if (it != g_mat.end()) { mat_liberar(it->second); g_mat.erase(it); } }
+	return true;
+}
+static void on_destroy_resource(device*, resource r)
+{
+	TexInfo ti;
+	{ std::lock_guard<std::mutex> l(g_tm); auto it = g_tex_of.find(r.handle); if (it == g_tex_of.end()) return; ti = it->second; g_tex_of.erase(it); g_map_n.erase(r.handle); }
+	if (ti.ref_mat) material_ref(ti.hash, -1);
+}
+// Al arrancar y con F9: relee la lista de .ra (no los carga: se cargan cuando el juego crea su textura).
 static void cargar_materiales()
 {
 	std::lock_guard<std::mutex> l(g_mm);
-	for (auto& kv : g_mat) { g_dev->destroy_resource_view(kv.second.srv); g_dev->destroy_resource(kv.second.res); }
-	g_mat.clear();
+	for (auto& kv : g_mat) mat_liberar(kv.second);
+	g_mat.clear(); g_mat_disp.clear();
 	if (!g_mat_vacia.srv.handle) { const uint8_t z[4] = { 0, 0, 0, 0 }; crear_tex_rgba(1, 1, 1, z, g_mat_vacia); }
 	WIN32_FIND_DATAA fd; std::string dir = g_dumpdir + "\\materiales\\";
 	HANDLE h = FindFirstFileA((dir + "*.ra").c_str(), &fd);
 	if (h != INVALID_HANDLE_VALUE) {
-		do {
-			uint64_t hash = strtoull(fd.cFileName, nullptr, 16); std::vector<uint8_t> f;
-			if (!hash || !leer(dir + fd.cFileName, f) || f.size() < 16 || memcmp(f.data(), "RA01", 4) != 0) continue;
-			uint32_t w, hh, mips; memcpy(&w, &f[4], 4); memcpy(&hh, &f[8], 4); memcpy(&mips, &f[12], 4);
-			size_t need = 0; for (uint32_t m = 0; m < mips; m++) need += (size_t)(std::max)(1u, w >> m) * (std::max)(1u, hh >> m) * 4;
-			if (!w || !hh || !mips || mips > 16 || f.size() < 16 + need) { log("dlss5: material mal formado: %s", fd.cFileName); continue; }
-			MatTex t; if (crear_tex_rgba(w, hh, mips, &f[16], t)) g_mat[hash] = t;
-		} while (FindNextFileA(h, &fd));
+		do { uint64_t hash = strtoull(fd.cFileName, nullptr, 16); if (hash) g_mat_disp.insert(hash); } while (FindNextFileA(h, &fd));
 		FindClose(h);
 	}
-	log("dlss5: materiales cargados: %u", (unsigned)g_mat.size());
+	unsigned n = 0; for (auto& kv : g_mat_ref) if (kv.second > 0 && mat_cargar(kv.first)) n++;   // los que ya están en uso
+	log("dlss5: materiales disponibles %u, cargados ahora %u", (unsigned)g_mat_disp.size(), n);
 }
 // Antes de dibujar con un shader propio: enlaza en t8 el material de la textura de color que esté puesta.
 static void enlazar_material(command_list* cmd)
@@ -469,11 +500,12 @@ static void enlazar_material(command_list* cmd)
 	{
 		std::lock_guard<std::mutex> lm(g_mm);
 		v = g_mat_vacia.srv;
-		if (!g_mat.empty()) {
+		if (!g_mat_disp.empty()) {
 			std::lock_guard<std::mutex> lt(g_tm);
 			for (uint32_t s = 0; s < 5; s++) {
 				auto it = g_tex_of.find(g_srv_now[s]); if (it == g_tex_of.end() || !it->second.hash) continue;
-				auto m = g_mat.find(it->second.hash); if (m != g_mat.end()) { v = m->second.srv; break; }
+				if (!mat_cargar(it->second.hash)) continue;   // huella que llegó después de crear la textura: se carga aquí
+				v = g_mat[it->second.hash].srv; break;
 			}
 		}
 	}
@@ -757,6 +789,7 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, LPVOID)
 		reshade::register_event<reshade::addon_event::create_pipeline>(on_create_pipeline);
 		reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
 		reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
+		reshade::register_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
 		reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
 		reshade::register_event<reshade::addon_event::draw>(on_draw);
 		reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);

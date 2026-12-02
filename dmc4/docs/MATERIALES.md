@@ -87,7 +87,9 @@ Ajustes que hicieron falta: AO solo en cavidades reales (percentil 60; si no, ba
 contraluz de hojas y relieve del suelo solo aclaran con margen.
 
 **Siguiente:**
-1. Carga bajo demanda en el addon (hoy carga todos los `.ra` al arrancar): con todo el juego serían >10 GB en disco
-   (quedan 23 GB) y demasiada memoria de vídeo. Cargar el `.ra` cuando aparece su textura y generar por escenario.
+1. ~~Carga bajo demanda~~ **hecho**: al arrancar/F9 el addon solo lista los `.ra`; carga cada material cuando el juego
+   crea su textura (o en el primer dibujo si la huella llega tarde) y lo libera al destruirse la última textura con esa
+   huella (`destroy_resource`). En la jungla: 113 de 124 cargados. Falta generar por escenario: >10 GB para todo el
+   juego y quedan 23 GB en disco.
 2. Castillo (mármol): F12 allí, `tabla_materiales.py`, traducir sus familias de shader y generar su `.arc`.
 3. Las texturas de Nero salen de `demo/player/pl000_demo*.arc` (no de `player/uPlayerNero.arc`, que solo trae armas).
