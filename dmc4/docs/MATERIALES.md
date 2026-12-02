@@ -93,3 +93,18 @@ contraluz de hojas y relieve del suelo solo aclaran con margen.
    juego y quedan 23 GB en disco.
 2. Castillo (mármol): F12 allí, `tabla_materiales.py`, traducir sus familias de shader y generar su `.arc`.
 3. Las texturas de Nero salen de `demo/player/pl000_demo*.arc` (no de `player/uPlayerNero.arc`, que solo trae armas).
+
+### Segunda zona de la jungla (st301) y resto de zonas (2026-12-02)
+Cada zona de la jungla (`room/st300.arc` … `st309.arc`) trae sus propias texturas y a veces otras familias de shader.
+- Familias que comparten código con las ya hechas (solo se añade la huella en `instalar_vivo.sh`): plantas
+  11b459f0/2ed66d0b/fc441944, suelo b13e4f61, copas d3615ad7, enemigos 2f6944ab (como Nero).
+- Familia nueva con **luz dinámica puntual** (CBDynamicLighting + Blinn-Phong): `roca_luzdin_b7f506a7.hlsl`
+  - b7f506a7: paredes y centro del camino (con mapa de normales).
+  - a7ad756f (`#define SIN_NM`): franjas de suelo; relieve con la altura del material.
+  - a9afb85c (`#define CAPA`): suelo de hojas secas con recorte (máscara en t2).
+  En zona nublada casi todo está en sombra: el oscurecimiento del relieve va al 35 % y el AO al 70 %.
+  Medido con DLSS: brillo −3,5 %, negros 1,2 % → 1,8 %, contraste +3 %.
+- Materiales generados para st300–st309 + Nero: 518 archivos, 1,1 GB.
+- Pendientes vistos en st301 sin traducir: 0e8a554b (suelo con reflejo, distinto de a7ad756f), 07b14de8, 548a245b
+  (enemigo con ThinMap).
+- Para encontrar qué pinta un shader: copiar `prueba_color` compilado (magenta.dxbc…) como `vivo/<huella>.dxbc` + F9.
