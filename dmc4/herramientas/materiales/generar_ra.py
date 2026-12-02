@@ -115,7 +115,8 @@ def generar(texs, nombre, out, png=False):
     cav = 0.6 * np.clip(desenfoque(alt, w / 128) - alt, 0, None) + 0.4 * np.clip(desenfoque(alt, w / 32) - alt, 0, None)
     # solo las cavidades de verdad (por encima del percentil 60): si no, media textura se oscurece y baja el brillo general
     c60, c99 = np.percentile(cav, 60), np.percentile(cav, 99.5)
-    ao = 1 - (1 - AO_MIN) * np.clip((cav - c60) / (c99 - c60 + 1e-6), 0, 1) ** 1.5
+    ao_min = 0.8 if any(x in nombre.lower() for x in ('skin', 'hair', 'face')) else AO_MIN   # piel y pelo: DLSS 5 ya los trabaja
+    ao = 1 - (1 - ao_min) * np.clip((cav - c60) / (c99 - c60 + 1e-6), 0, 1) ** 1.5
 
     verde = np.clip((alb[..., 1] - np.maximum(alb[..., 0], alb[..., 2])) * 6, 0, 1)
     rug = np.clip(RUG_PIEDRA + (RUG_MUSGO - RUG_PIEDRA) * verde + (1 - ao) * 0.3, 0, 1)

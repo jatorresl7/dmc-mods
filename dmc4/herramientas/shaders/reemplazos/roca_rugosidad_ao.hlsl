@@ -1,4 +1,5 @@
-// Roca con rugosidad y AO (DMC4 SE). Shaders con este mismo código: d1be4601 (roca con musgo, troncos),
+// Roca con rugosidad y AO (DMC4 SE). Shaders con este mismo código: d1be4601 (roca con musgo, troncos), ec5cef45 (Nero y
+// personajes, compilar con #define NERO),
 // 03b1a452 (arco de las ruinas). Base: traducción exacta de material_completo.hlsl (verificada contra el .asm).
 // MODO 0: copia exacta de Capcom. MODO 1: nueva. MODO 2: pantalla partida (izquierda Capcom, derecha nueva).
 //
@@ -104,7 +105,9 @@ float4 main(PSIn i) : SV_Target
 	float3 sd = nrmz(mul(float3(0.2126, 0.7152, 0.0722), E1));
 	float3 Is = max(2 * mul(E1, sd), 0);
 	float nd = dot(N, sd);
-	float3 E = max(L + FUERZA_RELIEVE * Is * (saturate(nd) - 0.5 * nd - 0.25), 0);
+	float3 dE = FUERZA_RELIEVE * Is * (saturate(nd) - 0.5 * nd - 0.25);
+	float margen = 1 - saturate(lum(alb * L * mat[0].xyz * occ[0].x) * 1.4);   // solo aclara donde queda margen (DLSS 5)
+	float3 E = max(L + max(dE, 0) * margen + min(dE, 0), 0);
 
 	// 2) AO de cavidad: el color frente a su versión borrosa (4 mips más arriba)
 	float3 albB = tAlbedoMap.SampleBias(SSAlbedoMap, i.uv.xy, 4).rgb;
@@ -143,7 +146,12 @@ float4 main(PSIn i) : SV_Target
 	float4 eR = tGlobalEnvMap.SampleLevel(SSEnvMap, R, refl[0].y + rug * 5);
 	float3 envR = eR.rgb / eR.a * mat[1].xyz * refl[0].x * envAtt * spm * i.nrm.w * frc * ao;
 
+#ifdef NERO
+	// personajes: sin brillo añadido (quemaba la cara) y con el reflejo de Capcom (el borroso es para piedra)
+	float3 nueva = alb * dif + env * ao;
+#else
 	float3 nueva = alb * dif + envR + brillo;
+#endif
 
 #if MODO == 0
 	float3 c = capcom;
