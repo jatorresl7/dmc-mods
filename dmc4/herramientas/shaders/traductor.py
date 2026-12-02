@@ -290,14 +290,17 @@ def mejora_hlsl(t, amb, fog, talb, salb):
 	}
 '''.replace('{a}', str(amb))
     samp = 's%d' % salb if salb is not None else 's0'
-    return '''static const float FUERZA_AO = 0.8, FUERZA_RELIEVE = 1.0, OSCURECER = 0.5, K_MIN = 0.6, K_MAX = 1.3;
+    return '''static const float FUERZA_AO = 1.0, AO_CURVA = 2.0, FUERZA_RELIEVE = 1.5, OSCURECER = 0.7, K_MIN = 0.5, K_MAX = 1.3;
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 %s
 float3 mejora(float3 c) {
 	float k = 1;
 	float4 mt = tMaterial.Sample(%s, _uv);
-	if (mt.a > 0.5) k *= lerp(1, mt.g, FUERZA_AO);
+	if (mt.a > 0.5) k *= lerp(1, pow(saturate(mt.g), AO_CURVA), FUERZA_AO);   // AO al cuadrado: juntas y grietas claras
 %s	k = clamp(k, K_MIN, K_MAX);
+#ifdef DIAG
+	return mt.a > 0.5 ? float3(0, mt.g, 0) : float3(1, 0, 0);   // verde = AO del material enlazado; rojo = sin material
+#endif
 	// antes de la niebla: c = lerp(base, niebla, f) -> se escala solo base
 	return c + (k - 1) * (c - _f * %s);
 }''' % (sh, samp, relieve, fogc)
