@@ -32,6 +32,7 @@ fc441944815d7862:suelo_hojas.hlsl:#define VARIANTE 2
 b13e4f61ae0db500:suelo_hojas.hlsl:#define VARIANTE 1
 d3615ad736ba1c24:copas_37986393.hlsl:
 b7f506a7ccd818e4:roca_luzdin_b7f506a7.hlsl:
+a7ad756f25ff14c0:roca_luzdin_b7f506a7.hlsl:#define SIN_NM
 "
 echo "$LISTA" | while IFS=: read -r h f d; do
   [ -z "$h" ] && continue

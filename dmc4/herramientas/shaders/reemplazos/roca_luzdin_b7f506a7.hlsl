@@ -1,5 +1,7 @@
 // Paredes de roca de la segunda zona de la jungla (st301) — b7f506a7ccd818e4. Igual que la roca con musgo (d1be4601)
 // más una luz dinámica puntual (CBDynamicLighting): difusa con atenuación y sombra propia, y brillo Blinn-Phong.
+// SIN_NM: suelo de la misma zona (a7ad756f): sin mapa de normales, color en t1, reflejo en t2, especular en t3; el relieve
+// sale de la altura del material propio.
 // MODO 0: copia exacta de Capcom. MODO 1: nueva. MODO 2: pantalla partida (izquierda Capcom).
 // Nueva: sol de los SH con margen (no quema con DLSS 5), relieve en sombra, AO y rugosidad del material propio (t8),
 // reflejo del entorno más borroso cuanto más rugoso. La luz dinámica se deja como la de Capcom.
@@ -25,15 +27,25 @@ cbuffer FRS : register(b11) { float4 frs[1]; }
 cbuffer FOG : register(b12) { float4 fog[4]; }
 
 SamplerState SSPoint : register(s0);       Texture2D tLightMaskMap : register(t0);
+#ifdef SIN_NM
+SamplerState SSAlbedoMap : register(s1);   Texture2D tAlbedoMap : register(t1);
+SamplerState SSEnvMap : register(s2);      TextureCube tGlobalEnvMap : register(t2);
+SamplerState SSSpecularMap : register(s3); Texture2D tSpecularMap : register(t3);
+#else
 SamplerState SSNormalMap : register(s1);   Texture2D tNormalMap : register(t1);
 SamplerState SSAlbedoMap : register(s2);   Texture2D tAlbedoMap : register(t2);
 SamplerState SSEnvMap : register(s3);      TextureCube tGlobalEnvMap : register(t3);
 SamplerState SSSpecularMap : register(s4); Texture2D tSpecularMap : register(t4);
+#endif
 Texture2D tMaterial : register(t8);   // material propio que enlaza el addon (R rugosidad, G AO, B altura, A hay datos)
 
 struct PSIn {
 	float4 pos : SV_Position;
+#ifdef SIN_NM
+	float4 nrm : TEXCOORD0; float4 wpos : TEXCOORD1; float4 uv : TEXCOORD2;
+#else
 	float4 nrm : TEXCOORD0; float4 wpos : TEXCOORD1; float4 tan : TEXCOORD2; float4 bin : TEXCOORD3; float4 uv : TEXCOORD4;
+#endif
 	bool front : SV_IsFrontFace;
 };
 float3 nrmz(float3 v) { return v / max(length(v), 1e-6); }
@@ -48,10 +60,15 @@ float3 shL(float3 N)   // SH sin el término de ambiente fijo
 
 float4 main(PSIn i) : SV_Target
 {
-	float3 n = nrmz(i.front ? i.nrm.xyz : -i.nrm.xyz), t = nrmz(i.tan.xyz), b = nrmz(i.bin.xyz);
+	float3 n = nrmz(i.front ? i.nrm.xyz : -i.nrm.xyz);
+#ifdef SIN_NM
+	float3 N = n;
+#else
+	float3 t = nrmz(i.tan.xyz), b = nrmz(i.bin.xyz);
 	float4 nm = tNormalMap.Sample(SSNormalMap, i.uv.xy);
 	float y = (nm.y - 0.498039) * 2, x = (nm.x - 0.498039) * 2;
 	float3 N = normalize(n * sqrt(max(1 - x * x - y * y, 1e-4)) + t * x + b * (y * g[5].x));
+#endif
 	float3 Lsh = shL(N);
 
 	// luz dinámica puntual
@@ -90,8 +107,26 @@ float4 main(PSIn i) : SV_Target
 	float3x3 E1 = float3x3(amb[2].xyz, amb[3].xyz, amb[4].xyz);
 	float3 sd = nrmz(mul(float3(0.2126, 0.7152, 0.0722), E1));
 	float3 Is = max(2 * mul(E1, sd), 0);
+	float4 matT = tMaterial.Sample(SSAlbedoMap, i.uv.xy);
+#ifdef SIN_NM
+	float3 Nb = n;
+	if (matT.a > 0.5) {   // relieve fabricado con la altura del material y un marco tangente por derivadas (Schüler 2013)
+		uint mw, mh; tMaterial.GetDimensions(mw, mh); float2 mx = 3.0 / float2(mw, mh);
+		float hc = tMaterial.SampleBias(SSAlbedoMap, i.uv.xy, 1.5).b, hu = tMaterial.SampleBias(SSAlbedoMap, i.uv.xy + float2(mx.x, 0), 1.5).b,
+		      hv = tMaterial.SampleBias(SSAlbedoMap, i.uv.xy + float2(0, mx.y), 1.5).b;
+		float3 dp1 = ddx(i.wpos.xyz), dp2 = ddy(i.wpos.xyz); float2 duv1 = ddx(i.uv.xy), duv2 = ddy(i.uv.xy);
+		float3 dp2p = cross(dp2, n), dp1p = cross(n, dp1);
+		float3 T = dp2p * duv1.x + dp1p * duv2.x, B = dp2p * duv1.y + dp1p * duv2.y;
+		float im = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+		Nb = normalize(n - 1.8 * ((hu - hc) * T + (hv - hc) * B) * im);
+	}
+	float nd = dot(Nb, sd), ng = dot(n, sd);
+	float3 dE = FUERZA_RELIEVE * Is * ((saturate(nd) - 0.5 * nd) - (saturate(ng) - 0.5 * ng));
+	Lsh = shL(Nb);
+#else
 	float nd = dot(N, sd);
 	float3 dE = FUERZA_RELIEVE * Is * (saturate(nd) - 0.5 * nd - 0.25);
+#endif
 	float margen = 1 - saturate(lum(alb * L * mat[0].xyz * occ[0].x) * 1.4);
 	float3 E = max(L + max(dE, 0) * margen + min(dE, 0) * OSCURECER, 0);
 	float rel = clamp(pow(max(lum(Lsh + amb[0].xyz), 1e-4) / max(lum(shL(n) + amb[0].xyz), 1e-4), 2), 0.85, 1.2);
@@ -100,7 +135,6 @@ float4 main(PSIn i) : SV_Target
 	float ao = lerp(1, lerp(AO_MIN, 1, smoothstep(0.35, 0.9, lum(albS.rgb) / max(lum(albB), 1e-3))), FUERZA_AO);
 	float verde = saturate((albS.g - max(albS.r, albS.b)) * 6);
 	float rug = saturate(lerp(RUG_PIEDRA, RUG_MUSGO, verde) + (1 - ao) * 0.3);
-	float4 matT = tMaterial.Sample(SSAlbedoMap, i.uv.xy);
 	if (matT.a > 0.5) { ao = lerp(1, matT.g, FUERZA_AO); rug = matT.r; }
 
 	float3 dif = lerp(E * mat[0].xyz * ao, sombraCol * lerp(1, rel, FUERZA_SOMBRA) * ao, s) * occ[0].x;
