@@ -121,3 +121,15 @@ del addon. La huella FNV-64 del `.dxbc` de DXVK es la misma que calcula el addon
 - Materiales de todo el juego generados con `materiales/lote_todo.py` (salta efectos y los ya hechos).
 - Siguiente idea: traductor automático asm → HLSL (los shaders son ps_4_0 sencillos) que inserte AO del material y
   relieve detectando dónde se evalúan los SH (`dp4 … cb7[2..4]`), para cubrir las 53 familias sin traducir a mano.
+
+## Traductor automático (2026-12-02) — todo el juego
+`shaders/traductor.py` convierte el ensamblador ps_4_0 de cada shader en HLSL literal (registros r0..rN como float4,
+comparaciones como máscaras de bits, igual que la GPU). Verificado: al recompilar sale el mismo código salvo orden de
+factores y agrupación (6 de 6 shaders conocidos). Con `#define MEJORA` inyecta antes de la salida, detectando los
+puntos fijos del motor: color (`sample` del tAlbedoMap), normal de los SH (`dp4 _, cbAMB[2], rN`), sombra
+(`cb0[15].w`), niebla (`min … cbFOG[2].w` + `max … 0`) y salida (`mul o0.xyz, rC, cbHDR[0].x`):
+k = AO del material × relieve del sol (respecto a la normal de la geometría, con margen y sombra), k ∈ [0,6; 1,3],
+aplicado solo a la parte sin niebla: `c + (k−1)·(c − f·colorNiebla)`.
+`shaders/auto.py` traduce y compila todos los shaders de material sin versión a mano: **323 instalados, 0 errores**,
+7 sin ganchos (quedan como Capcom). Total en `vivo/`: 350. HLSL generado en `~/captures/dmc4/shaders/auto/`.
+Sin probar todavía en escenarios fuera de la jungla.
