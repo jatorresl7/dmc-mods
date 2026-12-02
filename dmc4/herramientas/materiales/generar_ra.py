@@ -1,6 +1,6 @@
-# generar_ra.py <arc> <nombre_base> <salida_dir> [--png]
-# Genera la textura de material extra (.ra) de una textura del juego, p. ej. nombre_base = st300-t-w00
-# (usa st300-t-w00_BM y, si existe, st300-t-w00_NM del mismo .arc).
+# generar_ra.py <arc> <textura|--todas> <salida_dir> [--png]
+# Genera la textura de material extra (.ra) de una textura de color del juego, p. ej. st300-t-w00_BM
+# (y usa st300-t-w00_NM del mismo .arc si existe). --todas: todas las _BM/_NUKI del .arc salvo cielos y horizontes.
 #   R = rugosidad, G = AO, B = altura, A = 255 (hay datos).
 # Altura: integración del mapa de normales (Frankot y Chellappa 1988, por FFT). AO: cuánto está cada punto por debajo
 # de su entorno a dos escalas. Sin mapa de normales, la altura sale de la luminancia del color.
@@ -12,6 +12,8 @@ from PIL import Image
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 AO_MIN = 0.35          # lo más oscuro que puede quedar el AO
+TAM_MAX = 1024         # el AO y la rugosidad son de baja frecuencia: basta con 1024
+EXCLUIR = ('sky', 'enkei', 'kumori', 'rain', 'drip', 'komorebi')
 RUG_PIEDRA, RUG_MUSGO = 0.60, 0.95
 
 def fnv(b):
@@ -21,14 +23,14 @@ def fnv(b):
     lib = ctypes.CDLL(so); lib.fnv.restype = ctypes.c_uint64; lib.fnv.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
     return lib.fnv(b, len(b))
 
-def leer_arc(arc, nombre):
-    d = open(arc, 'rb').read(); _, n = struct.unpack('<HH', d[4:8])
+def leer_arc(arc):
+    d = open(arc, 'rb').read(); _, n = struct.unpack('<HH', d[4:8]); out = {}
     for i in range(n):
         e = d[8 + 80 * i:8 + 80 * (i + 1)]
         p = e[:64].split(b'\0')[0].decode('latin1'); t, cs, ds, off = struct.unpack('<IIII', e[64:80])
-        if t == 0x241F5DEB and p.split('\\')[-1] == nombre:
-            return zlib.decompress(d[off:off + cs]) if cs != (ds & 0x1FFFFFFF) else d[off:off + cs]
-    return None
+        if t == 0x241F5DEB:
+            out[p.split('\\')[-1]] = zlib.decompress(d[off:off + cs]) if cs != (ds & 0x1FFFFFFF) else d[off:off + cs]
+    return out
 
 def cabecera(tex):
     b, c = struct.unpack('<II', tex[8:16])
@@ -80,18 +82,20 @@ def integrar(p, q):
 
 def norm(x): return (x - x.mean()) / (x.std() + 1e-6)
 
-def main():
-    arc, base, out = sys.argv[1], sys.argv[2], sys.argv[3]
-    bm = leer_arc(arc, base + '_BM')
-    if bm is None: sys.exit('no hay ' + base + '_BM en ' + arc)
+def generar(texs, nombre, out, png=False):
+    bm = texs.get(nombre)
+    if bm is None: print('no está', nombre); return
+    base = nombre.rsplit('_', 1)[0]
     w, h, fmt, off = cabecera(bm)
-    if fmt != 0x13: sys.exit('formato de _BM no soportado aún: %02x' % fmt)
-    n0 = (w // 4) * (h // 4) * 8
+    if fmt not in (0x13, 0x17): print('%s: formato %02x no soportado' % (nombre, fmt)); return
+    bs = 8 if fmt == 0x13 else 16
+    n0 = max(1, w // 4) * max(1, h // 4) * bs
     huella = fnv(bm[off:off + n0])
-    alb = a_imagen(dxt1(np.frombuffer(bm[off:off + n0], np.uint8).reshape(-1, 8)), w, h)
+    blk = np.frombuffer(bm[off:off + n0], np.uint8).reshape(-1, bs)
+    alb = a_imagen(dxt1(blk if bs == 8 else np.ascontiguousarray(blk[:, 8:])), w, h)
     lum = alb @ np.array([0.2126, 0.7152, 0.0722])
 
-    nm = leer_arc(arc, base + '_NM'); fuente = 'luminancia'
+    nm = texs.get(base + '_NM'); fuente = 'luminancia'
     if nm is not None and cabecera(nm)[2] == 0x1f:
         nw, nh, _, noff = cabecera(nm)
         blk = np.frombuffer(nm[noff:noff + (nw // 4) * (nh // 4) * 16], np.uint8).reshape(-1, 16)
@@ -109,13 +113,18 @@ def main():
 
     # AO: cuánto está cada punto por debajo de su entorno, a dos escalas
     cav = 0.6 * np.clip(desenfoque(alt, w / 128) - alt, 0, None) + 0.4 * np.clip(desenfoque(alt, w / 32) - alt, 0, None)
-    ao = 1 - (1 - AO_MIN) * np.clip(cav / (np.percentile(cav, 99) + 1e-6), 0, 1)
+    # solo las cavidades de verdad (por encima del percentil 60): si no, media textura se oscurece y baja el brillo general
+    c60, c99 = np.percentile(cav, 60), np.percentile(cav, 99.5)
+    ao = 1 - (1 - AO_MIN) * np.clip((cav - c60) / (c99 - c60 + 1e-6), 0, 1) ** 1.5
 
     verde = np.clip((alb[..., 1] - np.maximum(alb[..., 0], alb[..., 2])) * 6, 0, 1)
     rug = np.clip(RUG_PIEDRA + (RUG_MUSGO - RUG_PIEDRA) * verde + (1 - ao) * 0.3, 0, 1)
     hb = np.clip(alt * 0.18 + 0.5, 0, 1)
 
-    rgba = np.dstack([rug, ao, hb, np.ones_like(ao)])
+    rgba = np.dstack([rug, ao, hb, np.ones_like(ao)]).astype(np.float32)
+    while rgba.shape[0] > TAM_MAX or rgba.shape[1] > TAM_MAX:
+        rgba = rgba.reshape(rgba.shape[0] // 2, 2, rgba.shape[1] // 2, 2, 4).mean((1, 3))
+    w, h = rgba.shape[1], rgba.shape[0]
     os.makedirs(out, exist_ok=True)
     mips = []; im = rgba.astype(np.float32)
     while True:
@@ -128,10 +137,19 @@ def main():
     with open(ruta, 'wb') as f:
         f.write(b'RA01' + struct.pack('<III', w, h, len(mips)))
         for m in mips: f.write(m.tobytes())
-    print('%s -> %s  (%dx%d, %d mips, altura de %s, AO medio %.2f, rugosidad media %.2f)' % (base, ruta, w, h, len(mips), fuente, ao.mean(), rug.mean()))
-    if '--png' in sys.argv:
+    print('%s -> %016x.ra  (%dx%d, %d mips, altura de %s, AO medio %.2f, rugosidad media %.2f)' % (nombre, huella, w, h, len(mips), fuente, ao.mean(), rug.mean()))
+    if png:
         Image.fromarray(mips[0]).save(os.path.join(out, base + '_RA.png'))
         Image.fromarray(mips[0][..., 1]).save(os.path.join(out, base + '_AO.png'))
+
+def main():
+    arc, cual, out = sys.argv[1], sys.argv[2], sys.argv[3]
+    texs = leer_arc(arc)
+    if cual == '--todas':
+        nombres = [n for n in sorted(texs) if n.rsplit('_', 1)[-1] in ('BM', 'NUKI') and not any(x in n for x in EXCLUIR)]
+    else:
+        nombres = [cual]
+    for n in nombres: generar(texs, n, out, '--png' in sys.argv)
 
 if __name__ == '__main__':
     main()

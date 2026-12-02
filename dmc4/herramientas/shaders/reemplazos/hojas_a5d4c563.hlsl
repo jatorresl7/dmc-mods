@@ -18,6 +18,7 @@ cbuffer AMB : register(b5) { float4 amb[10]; }
 cbuffer OCC : register(b6) { float4 occ[1]; }
 cbuffer FOG : register(b7) { float4 fog[4]; }
 SamplerState SSAlbedoMap : register(s0); Texture2D tAlbedoMap : register(t0);
+Texture2D tMaterial : register(t8);   // material propio que enlaza el addon (R rugosidad, G AO, B altura, A hay datos)
 
 struct PSIn {
 	float4 pos : SV_Position;
@@ -49,7 +50,10 @@ float4 main(PSIn i) : SV_Target
 	float3 V = nrmz(vp[4].xyz - i.wpos.xyz);
 	float tras = pow(saturate(dot(-V, sd)), 3) * 0.7 + saturate(-nd) * 0.3;
 	float3 trans = Is * tras * FUERZA_TRANS * float3(0.8, 1.0, 0.45) * occ[0].x;
-	float3 nueva = alb * (E * mat[0].xyz * occ[0].x + trans);
+	trans *= 1 - saturate(lum(alb * L * mat[0].xyz) * 1.4);   // a contraluz solo aclara donde queda margen (si no, se quema con DLSS 5)
+	float4 matT = tMaterial.Sample(SSAlbedoMap, i.uv.xy);
+	float ao = matT.a > 0.5 ? matT.g : 1;
+	float3 nueva = alb * (E * mat[0].xyz * occ[0].x * ao + trans);
 
 #if MODO == 0
 	float3 c = capcom;

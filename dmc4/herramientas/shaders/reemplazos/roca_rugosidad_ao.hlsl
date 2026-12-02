@@ -41,6 +41,7 @@ SamplerState SSSpecularMap : register(s4);
 Texture2D tLightMaskMap : register(t0);
 Texture2D tNormalMap : register(t1);
 Texture2D tAlbedoMap : register(t2);
+Texture2D tMaterial : register(t8);   // material propio que enlaza el addon (R rugosidad, G AO, B altura, A hay datos)
 TextureCube tGlobalEnvMap : register(t3);
 Texture2D tSpecularMap : register(t4);
 
@@ -109,10 +110,13 @@ float4 main(PSIn i) : SV_Target
 	float3 albB = tAlbedoMap.SampleBias(SSAlbedoMap, i.uv.xy, 4).rgb;
 	float ratio = lum(albS.rgb) / max(lum(albB), 1e-3);
 	float ao = lerp(1, lerp(AO_MIN, 1, smoothstep(0.35, 0.9, ratio)), FUERZA_AO);   // solo grietas claras; el resto queda en 1
+	float4 matT = tMaterial.Sample(SSAlbedoMap, i.uv.xy);
+	bool hayMat = matT.a > 0.5;
+	if (hayMat) ao = lerp(1, matT.g, FUERZA_AO);
 
 	// 3) rugosidad: verde = musgo
 	float verde = saturate((albS.g - max(albS.r, albS.b)) * 6);
-	float rug = saturate(lerp(RUG_PIEDRA, RUG_MUSGO, verde) + (1 - ao) * 0.3);
+	float rug = hayMat ? matT.r : saturate(lerp(RUG_PIEDRA, RUG_MUSGO, verde) + (1 - ao) * 0.3);
 
 	// luz difusa: el AO oscurece sobre todo el ambiente; la sombra de Capcom se respeta
 	// relieve en la sombra: los SH en la normal del mapa frente a los SH en la normal de la geometría, amplificado

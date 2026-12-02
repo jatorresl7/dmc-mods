@@ -34,6 +34,7 @@ cbuffer FOG : register(b9) { float4 fog[4]; }
 SamplerState SSPoint : register(s0);
 Texture2D tLightMaskMap : register(t0);
 SamplerState SSAlbedoMap : register(s1); Texture2D tAlbedoMap : register(t1);
+Texture2D tMaterial : register(t8);   // material propio que enlaza el addon (R rugosidad, G AO, B altura, A hay datos)
 #if VARIANTE == 3
 SamplerState SSTransparencyMap : register(s2); Texture2D tTransparencyMap : register(t2);
 #endif
@@ -90,6 +91,8 @@ float4 main(PSIn i) : SV_Target
 	float3 sd = nrmz(mul(float3(0.2126, 0.7152, 0.0722), E1));   // dirección del sol (banda 1 de los SH)
 	float3 Is = max(2 * mul(E1, sd), 0);                          // su intensidad por canal
 	float3 V = nrmz(vp[4].xyz - i.wpos.xyz);
+	float4 matT = tMaterial.Sample(SSAlbedoMap, i.uv.xy);
+	bool hayMat = matT.a > 0.5;
 
 #if VARIANTE == 2
 	// hojas: sol con más contraste y luz transmitida
@@ -97,8 +100,9 @@ float4 main(PSIn i) : SV_Target
 	float3 E = max(L + FUERZA_RELIEVE * Is * (saturate(nd) - 0.5 * nd - 0.25), 0);
 	float tras = pow(saturate(dot(-V, sd)), 3) * 0.7 + saturate(-nd) * 0.3;   // mirando al sol a través de la hoja
 	float3 trans = Is * tras * FUERZA_TRANS * (1 - s) * float3(0.8, 1.0, 0.45);
+	trans *= 1 - saturate(lum(alb * L * mat[0].xyz) * 1.4);   // a contraluz solo aclara donde queda margen (si no, se quema con DLSS 5)
 	float3 dif = lerp(E * mat[0].xyz, sombraCol, s) * occ[0].x;
-	float3 nueva = alb * (dif + trans);
+	float3 nueva = alb * (dif * (hayMat ? matT.g : 1) + trans);
 #else
 	// suelo/camino: normal fabricada con la altura del color
 	uint tw, th; tAlbedoMap.GetDimensions(tw, th);
@@ -107,6 +111,12 @@ float4 main(PSIn i) : SV_Target
 	float hc = lum(tAlbedoMap.SampleBias(SSAlbedoMap, i.uv.xy, BUMP_DESENFOQUE).rgb);
 	float hu = lum(tAlbedoMap.SampleBias(SSAlbedoMap, i.uv.xy + float2(tx.x, 0), BUMP_DESENFOQUE).rgb);
 	float hv = lum(tAlbedoMap.SampleBias(SSAlbedoMap, i.uv.xy + float2(0, tx.y), BUMP_DESENFOQUE).rgb);
+	if (hayMat) {   // altura del material (preparada fuera del juego, sin el ruido del color)
+		uint mw, mh; tMaterial.GetDimensions(mw, mh); float2 mx = BUMP_TEXELES / float2(mw, mh);
+		hc = tMaterial.SampleBias(SSAlbedoMap, i.uv.xy, BUMP_DESENFOQUE).b * 0.6;
+		hu = tMaterial.SampleBias(SSAlbedoMap, i.uv.xy + float2(mx.x, 0), BUMP_DESENFOQUE).b * 0.6;
+		hv = tMaterial.SampleBias(SSAlbedoMap, i.uv.xy + float2(0, mx.y), BUMP_DESENFOQUE).b * 0.6;
+	}
 	float2 dh = float2(hu - hc, hv - hc);
 	float3 dp1 = ddx(i.wpos.xyz), dp2 = ddy(i.wpos.xyz);
 	float2 duv1 = ddx(i.uv.xy), duv2 = ddy(i.uv.xy);
@@ -119,10 +129,13 @@ float4 main(PSIn i) : SV_Target
 	float nd = dot(N, sd), ng = dot(n, sd);
 	// solo la diferencia que aporta el relieve: el término del sol con la normal fabricada menos el de la geometría
 	// (si no, todo el suelo que mira al sol se aclara)
-	float3 E = max(LN + FUERZA_RELIEVE * Is * ((saturate(nd) - 0.5 * nd) - (saturate(ng) - 0.5 * ng)), 0);
+	float3 dE = FUERZA_RELIEVE * Is * ((saturate(nd) - 0.5 * nd) - (saturate(ng) - 0.5 * ng));
+	float margen = 1 - saturate(lum(alb * L * mat[0].xyz * occ[0].x) * 1.4);   // solo aclara donde queda margen (DLSS 5 realza encima)
+	float3 E = max(LN + max(dE, 0) * margen + min(dE, 0), 0);
 	float rel = clamp(pow(max(lum(LN), 1e-4) / max(lum(L), 1e-4), 2), 0.75, 1.3);
 	float3 albB = tAlbedoMap.SampleBias(SSAlbedoMap, i.uv.xy, 4).rgb;
 	float ao = lerp(1, lerp(AO_MIN, 1, smoothstep(0.4, 0.95, h0 / max(lum(albB), 1e-3))), FUERZA_AO);
+	if (hayMat) ao = lerp(1, lerp(1, matT.g, 0.7), FUERZA_AO);   // el suelo se ve de cerca: AO del material algo suavizado
 	float3 dif = lerp(E * mat[0].xyz, sombraCol * lerp(1, rel, FUERZA_SOMBRA), s) * ao * occ[0].x;
 	float3 nueva = alb * dif;
 #endif

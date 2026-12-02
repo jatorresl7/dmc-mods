@@ -10,7 +10,7 @@
 #endif
 static const float FUERZA_OCLUSION = 1.0;  // 0.5 = Capcom
 static const float FUERZA_AO = 1.0, AO_MIN = 0.5;
-static const float FUERZA_SOL = 0.25, UMBRAL_SOL = 0.45;   // DLSS 5 ya realza encima: ser conservador
+static const float FUERZA_SOL = 0.1, UMBRAL_SOL = 0.45;   // DLSS 5 ya realza encima: ser conservador
 
 cbuffer G   : register(b0) { float4 g[24]; }
 cbuffer HDR : register(b1) { float4 hdr[1]; }
@@ -19,6 +19,7 @@ cbuffer VP  : register(b3) { float4 vp[27]; }
 cbuffer MAT : register(b4) { float4 mat[8]; }
 cbuffer FOG : register(b5) { float4 fog[4]; }
 SamplerState SSAlbedoMap : register(s0); Texture2D tAlbedoMap : register(t0);
+Texture2D tMaterial : register(t8);   // material propio que enlaza el addon (R rugosidad, G AO, B altura, A hay datos)
 
 struct PSIn {
 	float4 pos : SV_Position;
@@ -39,6 +40,8 @@ float4 main(PSIn i) : SV_Target
 	float oc = (i.t1.w - 1) * FUERZA_OCLUSION + 1;
 	float3 albB = tAlbedoMap.SampleBias(SSAlbedoMap, i.uv.xy, 3).rgb;
 	float ao = lerp(1, lerp(AO_MIN, 1, smoothstep(0.35, 0.9, lum(albS.rgb) / max(lum(albB), 1e-3))), FUERZA_AO);
+	float4 matT = tMaterial.Sample(SSAlbedoMap, i.uv.xy);
+	if (matT.a > 0.5) ao = lerp(1, matT.g, FUERZA_AO);
 	float sol = saturate((lum(luz) - UMBRAL_SOL) / (1 - UMBRAL_SOL));
 	float3 base = alb * luz * oc * ao;
 	// el refuerzo se apaga en lo que ya está claro, para no quemar las luces (la luz del vértice ya trae el sol)
