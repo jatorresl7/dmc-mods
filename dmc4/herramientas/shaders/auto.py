@@ -17,12 +17,22 @@ def es_material(t):
     tex = re.findall(r'^// (t\w+)\s+texture', t, re.M)
     return 'tAlbedoMap' in tex and ('fSHCoef' in t or 'tLightMaskMap' in tex or 'fLightMapScale' in t)
 
+def desensamblar_nuevos(env, tmp):
+    """Desensambla los .dxbc del volcado del addon que aún no tienen .asm (disasm.exe recibe una carpeta)."""
+    d = FUENTES[0]
+    pend = [f for f in glob.glob(d + '/*.dxbc') if not os.path.exists(f[:-5] + '.asm')]
+    if not pend: return 0
+    c = tmp + '/dis'; os.makedirs(c, exist_ok=True)
+    for f in pend: shutil.copy(f, c)
+    shutil.copy(AQUI + '/disasm.exe', tmp)
+    subprocess.run([PROTON, 'disasm.exe', 'Z:' + c.replace('/', '\\')], cwd=tmp, env=env, capture_output=True)
+    n = 0
+    for f in glob.glob(c + '/*.asm'):
+        shutil.copy(f, d); n += 1
+    return n
+
 def main():
     a_mano = {l.split(':')[0] for l in open(AQUI + '/instalar_vivo.sh') if re.match(r'^[0-9a-f]{16}:', l)}
-    asm = {}
-    for d in FUENTES:
-        for f in glob.glob(d + '/*.asm'):
-            asm.setdefault(os.path.basename(f)[:16], f)
     os.makedirs(SALIDA, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix='dmc4_auto_')
     shutil.copy(AQUI + '/compilar.exe', tmp)
@@ -30,6 +40,11 @@ def main():
     if os.path.exists(dll): shutil.copy(dll, tmp)
     env = dict(os.environ, WINEDEBUG='-all', WINEDLLOVERRIDES='d3dcompiler_47=n;mscoree,mshtml=')
     env.setdefault('WINEPREFIX', tmp + '/pfx')
+    print('desensamblados nuevos:', desensamblar_nuevos(env, tmp))
+    asm = {}
+    for d in FUENTES:
+        for f in glob.glob(d + '/*.asm'):
+            asm.setdefault(os.path.basename(f)[:16], f)
     ok = sin_ganchos = err = 0; fallos = []
     for h, f in sorted(asm.items()):
         t = open(f, errors='ignore').read()
@@ -42,6 +57,8 @@ def main():
         open('%s/%s.hlsl' % (SALIDA, h), 'w').write(hlsl)
         if not mejora:
             sin_ganchos += 1; continue
+        if os.path.exists('%s/%s.dxbc' % (VIVO, h)) and '--todo' not in sys.argv:
+            ok += 1; continue
         if '--solo-traducir' in sys.argv:
             ok += 1; continue
         open(tmp + '/t.hlsl', 'w').write('#define MEJORA\n' + hlsl)

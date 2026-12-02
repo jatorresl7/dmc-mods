@@ -356,7 +356,16 @@ static bool on_create_pipeline(device*, pipeline_layout, uint32_t n, const pipel
 		shader_desc& sd = *(shader_desc*)so[i].data;
 		if (!sd.code || !sd.code_size) continue;
 		uint64_t h = fnv64(sd.code, sd.code_size); t_last_hash = h;
-		{ std::lock_guard<std::mutex> l(g_shm); if (!g_ps_code.count(h)) g_ps_code[h].assign((const uint8_t*)sd.code, (const uint8_t*)sd.code + sd.code_size); }
+		bool nuevo = false;
+		{ std::lock_guard<std::mutex> l(g_shm); if (!g_ps_code.count(h)) { g_ps_code[h].assign((const uint8_t*)sd.code, (const uint8_t*)sd.code + sd.code_size); nuevo = true; } }
+		// Volcado automático: el bytecode de cada pixel shader nuevo va a <DumpDir>\shaders\<huella>.dxbc si no estaba
+		// (así basta con pasar por una zona para poder traducir todos sus shaders; antes solo F2 y solo el fotograma visible).
+		if (nuevo) {
+			char pd[600]; snprintf(pd, sizeof(pd), "%s\\shaders\\%016llx.dxbc", g_dumpdir.c_str(), (unsigned long long)h);
+			FILE* fe = fopen(pd, "rb");
+			if (fe) fclose(fe);
+			else { FILE* fo = fopen(pd, "wb"); if (fo) { fwrite(sd.code, 1, sd.code_size, fo); fclose(fo); } }
+		}
 		char path[600]; snprintf(path, sizeof(path), "%s\\reemplazo\\%016llx.dxbc", g_dumpdir.c_str(), (unsigned long long)h);
 		FILE* f = fopen(path, "rb");
 		if (f) {
