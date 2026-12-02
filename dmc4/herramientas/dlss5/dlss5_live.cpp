@@ -414,6 +414,73 @@ static void cargar_vivo()
 	}
 	log("dlss5: shaders en vivo cargados: %u", (unsigned)g_live.size());
 }
+// ---- Materiales extra (fase 4): una textura propia por cada textura de color del juego ----
+// <DumpDir>\materiales\<huella>.ra: 'RA01', ancho, alto, mips (uint32) y la cadena de mips en RGBA8.
+// Canales: R = rugosidad, G = AO, B = altura, A = 1 (A = 0 significa "sin datos").
+// Antes de cada dibujo de un shader propio se busca en t0..t4 una textura de color con material y se enlaza su
+// textura extra en t8 (los shaders del juego no usan t8). Si no hay, se enlaza una 1x1 vacía (A = 0).
+struct MatTex { resource res = {}; resource_view srv = {}; };
+static std::mutex g_mm;
+static std::map<uint64_t, MatTex> g_mat;
+static MatTex g_mat_vacia;
+static const uint32_t RANURA_MAT = 8;
+static bool crear_tex_rgba(uint32_t w, uint32_t h, uint32_t mips, const uint8_t* datos, MatTex& out)
+{
+	std::vector<subresource_data> sub(mips);
+	const uint8_t* p = datos;
+	for (uint32_t m = 0; m < mips; m++) {
+		uint32_t mw = (std::max)(1u, w >> m), mh = (std::max)(1u, h >> m);
+		sub[m].data = (void*)p; sub[m].row_pitch = mw * 4; sub[m].slice_pitch = mw * 4 * mh; p += (size_t)mw * 4 * mh;
+	}
+	resource_desc d(w, h, 1, (uint16_t)mips, format::r8g8b8a8_unorm, 1, memory_heap::gpu_only, resource_usage::shader_resource);
+	if (!g_dev->create_resource(d, sub.data(), resource_usage::shader_resource, &out.res)) return false;
+	if (!g_dev->create_resource_view(out.res, resource_usage::shader_resource, resource_view_desc(format::r8g8b8a8_unorm, 0, mips, 0, 1), &out.srv)) {
+		g_dev->destroy_resource(out.res); out.res = {}; return false;
+	}
+	return true;
+}
+static void cargar_materiales()
+{
+	std::lock_guard<std::mutex> l(g_mm);
+	for (auto& kv : g_mat) { g_dev->destroy_resource_view(kv.second.srv); g_dev->destroy_resource(kv.second.res); }
+	g_mat.clear();
+	if (!g_mat_vacia.srv.handle) { const uint8_t z[4] = { 0, 0, 0, 0 }; crear_tex_rgba(1, 1, 1, z, g_mat_vacia); }
+	WIN32_FIND_DATAA fd; std::string dir = g_dumpdir + "\\materiales\\";
+	HANDLE h = FindFirstFileA((dir + "*.ra").c_str(), &fd);
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			uint64_t hash = strtoull(fd.cFileName, nullptr, 16); std::vector<uint8_t> f;
+			if (!hash || !leer(dir + fd.cFileName, f) || f.size() < 16 || memcmp(f.data(), "RA01", 4) != 0) continue;
+			uint32_t w, hh, mips; memcpy(&w, &f[4], 4); memcpy(&hh, &f[8], 4); memcpy(&mips, &f[12], 4);
+			size_t need = 0; for (uint32_t m = 0; m < mips; m++) need += (size_t)(std::max)(1u, w >> m) * (std::max)(1u, hh >> m) * 4;
+			if (!w || !hh || !mips || mips > 16 || f.size() < 16 + need) { log("dlss5: material mal formado: %s", fd.cFileName); continue; }
+			MatTex t; if (crear_tex_rgba(w, hh, mips, &f[16], t)) g_mat[hash] = t;
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+	log("dlss5: materiales cargados: %u", (unsigned)g_mat.size());
+}
+// Antes de dibujar con un shader propio: enlaza en t8 el material de la textura de color que esté puesta.
+static void enlazar_material(command_list* cmd)
+{
+	if (!g_live_on || !g_cur_ps) return;
+	{ std::lock_guard<std::mutex> l(g_shm); if (!g_live.count(g_cur_ps)) return; }
+	resource_view v = {};
+	{
+		std::lock_guard<std::mutex> lm(g_mm);
+		v = g_mat_vacia.srv;
+		if (!g_mat.empty()) {
+			std::lock_guard<std::mutex> lt(g_tm);
+			for (uint32_t s = 0; s < 5; s++) {
+				auto it = g_tex_of.find(g_srv_now[s]); if (it == g_tex_of.end() || !it->second.hash) continue;
+				auto m = g_mat.find(it->second.hash); if (m != g_mat.end()) { v = m->second.srv; break; }
+			}
+		}
+	}
+	if (!v.handle) return;
+	descriptor_table_update u = {}; u.binding = RANURA_MAT; u.count = 1; u.type = descriptor_type::shader_resource_view; u.descriptors = &v;
+	cmd->push_descriptors(shader_stage::pixel, pipeline_layout {}, 0, u);
+}
 static void on_bind_pipeline(command_list* cmd, pipeline_stage st, pipeline p)
 {
 	if (((uint32_t)st & (uint32_t)pipeline_stage::pixel_shader) == 0) return;
@@ -576,15 +643,15 @@ static void volcar_texturas()
 	fclose(f);
 	log("dlss5: texturas: %u parejas shader-textura -> %s", (unsigned)v.size(), path);
 }
-static bool on_draw(command_list*, uint32_t vertex_count, uint32_t, uint32_t, uint32_t) { contar(); contar_tex(vertex_count); return false; }
-static bool on_draw_indexed(command_list*, uint32_t index_count, uint32_t, uint32_t, int32_t, uint32_t) { contar(); contar_tex(index_count); return false; }
+static bool on_draw(command_list* cmd, uint32_t vertex_count, uint32_t, uint32_t, uint32_t) { contar(); contar_tex(vertex_count); enlazar_material(cmd); return false; }
+static bool on_draw_indexed(command_list* cmd, uint32_t index_count, uint32_t, uint32_t, int32_t, uint32_t) { contar(); contar_tex(index_count); enlazar_material(cmd); return false; }
 
 // se llama una vez por fotograma (en on_finish_effects)
 static void shaders_por_fotograma(effect_runtime* rt)
 {
 	if (!g_dev) g_dev = rt->get_device();
-	static bool cargado = false; if (!cargado && g_dev) { cargado = true; cargar_vivo(); }
-	if (rt->is_key_pressed(VK_F9)) cargar_vivo();
+	static bool cargado = false; if (!cargado && g_dev) { cargado = true; cargar_vivo(); cargar_materiales(); }
+	if (rt->is_key_pressed(VK_F9)) { cargar_vivo(); cargar_materiales(); }
 	if (rt->is_key_pressed(VK_F4)) { g_live_on = !g_live_on; log("dlss5: shaders propios %s", g_live_on ? "ENCENDIDOS" : "apagados"); }
 	if (rt->is_key_pressed(VK_F10) && g_sw_phase < 0) barrido_iniciar();
 	barrido_tick();

@@ -66,3 +66,16 @@ energía media (Sloan 2008; Ramamoorthi y Hanrahan 2001): `E = L + I·(max(N·d,
 - Verificar MODO 0 = original en suelo y hojas (intentos fallidos por pausa/viento; la traducción del suelo se revisó a mano).
 - Castillo (mármol): repetir F12 → `tabla_materiales.py` allí.
 - Versión buena: mapas de AO/rugosidad generados por textura en vez de calcularlos en el shader.
+
+## Fase 4: texturas de material propias (2026-12-02) — la cadena funciona
+Idea: que el material salga de datos y no de código. Una textura extra por cada textura de color del juego.
+1. **Generar**: `herramientas/materiales/generar_ra.py <arc> <nombre_base> ~/captures/dmc4/dual/materiales`
+   escribe `<huella>.ra` (huella = FNV del mip0 del `_BM`, la misma del addon). Canales: R rugosidad, G AO, B altura,
+   A = 1. Altura integrada del `_NM` (Frankot-Chellappa por FFT; el `_NM` es BC5 **SNORM** con valores 0..1 centrados
+   en 0,498); AO = cuánto está cada punto por debajo de su entorno a dos escalas. Sin `_NM`: altura de la luminancia.
+2. **Enlazar**: el addon carga `materiales/*.ra` al arrancar y con F9; antes de cada dibujo de un shader propio busca
+   en t0..t4 una textura de color con material y pone el suyo en **t8** (si no hay: 1x1 con A = 0).
+3. **Leer**: el shader declara `Texture2D tMaterial : register(t8)`; si `A > 0.5` usa su AO/rugosidad, si no, calcula
+   como antes. MODO 3 = diagnóstico (verde = material enlazado).
+Probado con `st300-t-w00` (pared de fondo, 2245a36a): verde en el diagnóstico y AO real en la versión normal.
+Siguiente: generar en lote todos los `_BM` (falta DXT5/0x17 en el generador) y pasar los demás shaders a leer t8.

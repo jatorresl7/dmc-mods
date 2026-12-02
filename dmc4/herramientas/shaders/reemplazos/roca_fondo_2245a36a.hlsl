@@ -1,5 +1,7 @@
 // Paredes y acantilados de fondo (huella 2245a36a6d7a9c67). El original solo tiene ambiente SH: sin sol, sin sombra,
-// sin reflejo. MODO 0: copia exacta de Capcom. MODO 1: nueva. MODO 2: pantalla partida (izquierda Capcom).
+// sin reflejo. MODO 0: copia exacta de Capcom. MODO 1: nueva. MODO 2: pantalla partida (izquierda Capcom). MODO 3: diagnóstico
+// (verde = AO del material de t8; rojo = no hay material y se calcula aquí).
+// t8 (tMaterial): textura de material que enlaza el addon según la textura de color (R rugosidad, G AO, B altura, A hay datos).
 // Lo nuevo (mismo método que roca_rugosidad_ao.hlsl):
 //  1) RELIEVE: sol separado de la banda 1 de los SH (Sloan 2008; Ramamoorthi y Hanrahan 2001), energía media igual:
 //     I = 2·(E1·d);  E = L + I·(max(N·d,0) − (N·d)/2 − 1/4).
@@ -28,6 +30,7 @@ cbuffer OCC : register(b6) { float4 occ[1]; }
 cbuffer FOG : register(b7) { float4 fog[4]; }
 SamplerState SSNormalMap : register(s0); Texture2D tNormalMap : register(t0);
 SamplerState SSAlbedoMap : register(s1); Texture2D tAlbedoMap : register(t1);
+Texture2D tMaterial : register(t8);
 
 struct PSIn {
 	float4 pos : SV_Position;
@@ -76,10 +79,13 @@ float4 main(PSIn i) : SV_Target
 	float3 albB = tAlbedoMap.SampleBias(SSAlbedoMap, i.uv.xy, 4).rgb;
 	float ratio = lum(albS.rgb) / max(lum(albB), 1e-3);
 	float ao = lerp(1, lerp(aoMin, 1, smoothstep(0.45, 0.95, ratio)), FUERZA_AO);
+	float4 matT = tMaterial.Sample(SSAlbedoMap, i.uv.xy);
+	bool hayMat = matT.a > 0.5;
+	if (hayMat) ao = lerp(1, lerp(1, matT.g, lerp(0.6, 1, lejos)), FUERZA_AO);   // AO del material (más suave de cerca)
 
 	// 3) rugosidad y brillo del sol
 	float verde = saturate((albS.g - max(albS.r, albS.b)) * 6);
-	float rug = saturate(lerp(RUG_PIEDRA, RUG_MUSGO, verde) + (1 - ao) * 0.3);
+	float rug = hayMat ? matT.r : saturate(lerp(RUG_PIEDRA, RUG_MUSGO, verde) + (1 - ao) * 0.3);
 	float3 V = normalize(vp[4].xyz - i.wpos.xyz), H = normalize(sd + V);
 	float NL = saturate(nd), NV = max(dot(N, V), 1e-3), NH = saturate(dot(N, H)), VH = saturate(dot(V, H));
 	float a = rug * rug, a2 = a * a;
@@ -94,6 +100,8 @@ float4 main(PSIn i) : SV_Target
 
 #if MODO == 0
 	float3 c = capcom;
+#elif MODO == 3
+	float3 c = hayMat ? float3(0, matT.g, 0) : float3(ratio * 0.5, 0, 0);
 #elif MODO == 1
 	float3 c = nueva;
 #else
