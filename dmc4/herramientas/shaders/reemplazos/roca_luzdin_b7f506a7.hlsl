@@ -2,11 +2,15 @@
 // más una luz dinámica puntual (CBDynamicLighting): difusa con atenuación y sombra propia, y brillo Blinn-Phong.
 // SIN_NM: suelo de la misma zona (a7ad756f): sin mapa de normales, color en t1, reflejo en t2, especular en t3; el relieve
 // sale de la altura del material propio.
+// CAPA: suelo con recorte (a9afb85c, hojas secas): como SIN_NM + máscara de transparencia en t2 (2.ª UV); reflejo t3, especular t4.
 // MODO 0: copia exacta de Capcom. MODO 1: nueva. MODO 2: pantalla partida (izquierda Capcom).
 // Nueva: sol de los SH con margen (no quema con DLSS 5), relieve en sombra, AO y rugosidad del material propio (t8),
 // reflejo del entorno más borroso cuanto más rugoso. La luz dinámica se deja como la de Capcom.
 #ifndef MODO
 #define MODO 2
+#endif
+#ifdef CAPA
+#define SIN_NM
 #endif
 static const float FUERZA_RELIEVE = 1.0, FUERZA_SOMBRA = 1.0, FUERZA_AO = 0.7, AO_MIN = 0.45;
 static const float OSCURECER = 0.35;   // zona nublada casi toda en sombra: el relieve y el AO se suman y oscurecen de más
@@ -27,7 +31,12 @@ cbuffer FRS : register(b11) { float4 frs[1]; }
 cbuffer FOG : register(b12) { float4 fog[4]; }
 
 SamplerState SSPoint : register(s0);       Texture2D tLightMaskMap : register(t0);
-#ifdef SIN_NM
+#if defined(CAPA)
+SamplerState SSAlbedoMap : register(s1);   Texture2D tAlbedoMap : register(t1);
+SamplerState SSTransparencyMap : register(s2); Texture2D tTransparencyMap : register(t2);
+SamplerState SSEnvMap : register(s3);      TextureCube tGlobalEnvMap : register(t3);
+SamplerState SSSpecularMap : register(s4); Texture2D tSpecularMap : register(t4);
+#elif defined(SIN_NM)
 SamplerState SSAlbedoMap : register(s1);   Texture2D tAlbedoMap : register(t1);
 SamplerState SSEnvMap : register(s2);      TextureCube tGlobalEnvMap : register(t2);
 SamplerState SSSpecularMap : register(s3); Texture2D tSpecularMap : register(t3);
@@ -41,7 +50,9 @@ Texture2D tMaterial : register(t8);   // material propio que enlaza el addon (R 
 
 struct PSIn {
 	float4 pos : SV_Position;
-#ifdef SIN_NM
+#if defined(CAPA)
+	float4 col : TEXCOORD0; float4 nrm : TEXCOORD1; float4 wpos : TEXCOORD2; float4 uv : TEXCOORD3; float4 uv2 : TEXCOORD4;
+#elif defined(SIN_NM)
 	float4 nrm : TEXCOORD0; float4 wpos : TEXCOORD1; float4 uv : TEXCOORD2;
 #else
 	float4 nrm : TEXCOORD0; float4 wpos : TEXCOORD1; float4 tan : TEXCOORD2; float4 bin : TEXCOORD3; float4 uv : TEXCOORD4;
@@ -60,6 +71,13 @@ float3 shL(float3 N)   // SH sin el término de ambiente fijo
 
 float4 main(PSIn i) : SV_Target
 {
+	float alfa = rop[1].x;
+#ifdef CAPA
+	float4 albA = tAlbedoMap.Sample(SSAlbedoMap, i.uv.xy);
+	float aa = albA.a * i.col.w * tTransparencyMap.Sample(SSTransparencyMap, i.uv2.zw).x * mat[0].w;
+	if (rop[0].x >= aa) discard;
+	alfa = aa * rop[1].x;
+#endif
 	float3 n = nrmz(i.front ? i.nrm.xyz : -i.nrm.xyz);
 #ifdef SIN_NM
 	float3 N = n;
@@ -153,5 +171,5 @@ float4 main(PSIn i) : SV_Target
 	float h = dot(float4(fog[0].xyz, fog[3].x), float4(i.wpos.xyz, 1)) * fog[3].y;
 	float dist = (length(vp[4].xyz - i.wpos.xyz) - fog[1].x) * fog[1].y;
 	c = lerp(c, fog[2].xyz, max(min(max(h, dist), fog[2].w), 0));
-	return float4(c * hdr[0].x, rop[1].x);
+	return float4(c * hdr[0].x, alfa);
 }
