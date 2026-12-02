@@ -14,6 +14,8 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 AO_MIN = 0.35          # lo más oscuro que puede quedar el AO
 TAM_MAX = 1024         # el AO y la rugosidad son de baja frecuencia: basta con 1024
 EXCLUIR = ('sky', 'enkei', 'kumori', 'rain', 'drip', 'komorebi')
+import re
+EFECTO = re.compile(r'^(ec|ee|es)\d')   # texturas de efectos: ningún shader adaptado las usa
 RUG_PIEDRA, RUG_MUSGO = 0.60, 0.95
 
 def fnv(b):
@@ -91,6 +93,7 @@ def generar(texs, nombre, out, png=False):
     bs = 8 if fmt == 0x13 else 16
     n0 = max(1, w // 4) * max(1, h // 4) * bs
     huella = fnv(bm[off:off + n0])
+    if os.path.exists(os.path.join(out, '%016x.ra' % huella)) and '--rehacer' not in sys.argv: return 'ya'
     blk = np.frombuffer(bm[off:off + n0], np.uint8).reshape(-1, bs)
     alb = a_imagen(dxt1(blk if bs == 8 else np.ascontiguousarray(blk[:, 8:])), w, h)
     lum = alb @ np.array([0.2126, 0.7152, 0.0722])
@@ -147,7 +150,7 @@ def main():
     arc, cual, out = sys.argv[1], sys.argv[2], sys.argv[3]
     texs = leer_arc(arc)
     if cual == '--todas':
-        nombres = [n for n in sorted(texs) if n.rsplit('_', 1)[-1] in ('BM', 'NUKI') and not any(x in n for x in EXCLUIR)]
+        nombres = [n for n in sorted(texs) if n.rsplit('_', 1)[-1] in ('BM', 'NUKI') and not any(x in n for x in EXCLUIR) and not EFECTO.match(n)]
     else:
         nombres = [cual]
     for n in nombres: generar(texs, n, out, '--png' in sys.argv)

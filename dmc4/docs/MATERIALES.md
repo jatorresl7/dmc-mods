@@ -108,3 +108,16 @@ Cada zona de la jungla (`room/st300.arc` … `st309.arc`) trae sus propias textu
 - Pendientes vistos en st301 sin traducir: 0e8a554b (suelo con reflejo, distinto de a7ad756f), 07b14de8, 548a245b
   (enemigo con ThinMap).
 - Para encontrar qué pinta un shader: copiar `prueba_color` compilado (magenta.dxbc…) como `vivo/<huella>.dxbc` + F9.
+
+## Inventario de shaders del juego (2026-12-02)
+Fuente: volcado DXVK de la Fase 0 (`~/captures/dmc4/shaders/volcado/`, 510 pixel shaders de muchas escenas) + volcado
+del addon. La huella FNV-64 del `.dxbc` de DXVK es la misma que calcula el addon (comprobado: 196 en común).
+`disasm.exe` recibe una **carpeta** (`disasm.exe <carpeta>`), no un archivo. `shaders/familias.py` agrupa por código.
+- 513 shaders: 156 no pintan material (sombra, posproceso, UI, efectos); **328 de material**.
+- Con código idéntico a una familia hecha se instalan sin jugar: 27 instalados ahora.
+- Por estructura (texturas + bloques de constantes) hay **53 familias**; las grandes:
+  Albedo solo (37), LightMask+Albedo (33), LightMask+NM+Albedo+Env+Spec (30), igual con luz dinámica (26),
+  LightMask+Albedo con luz dinámica (23), NM+Albedo+Env+Spec con/sin luz dinámica (17/15), con tLightMap (15) …
+- Materiales de todo el juego generados con `materiales/lote_todo.py` (salta efectos y los ya hechos).
+- Siguiente idea: traductor automático asm → HLSL (los shaders son ps_4_0 sencillos) que inserte AO del material y
+  relieve detectando dónde se evalúan los SH (`dp4 … cb7[2..4]`), para cubrir las 53 familias sin traducir a mano.

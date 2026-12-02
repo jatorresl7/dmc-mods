@@ -35,6 +35,12 @@ d3615ad736ba1c24:copas_37986393.hlsl:
 b7f506a7ccd818e4:roca_luzdin_b7f506a7.hlsl:
 a7ad756f25ff14c0:roca_luzdin_b7f506a7.hlsl:#define SIN_NM
 a9afb85c2b4d3099:roca_luzdin_b7f506a7.hlsl:#define CAPA
+900672bf7ff062aa:hojas_a5d4c563.hlsl:
+445f00346b335075:hojas_a5d4c563.hlsl:
+1d3fb07d6f94916d:roca_rugosidad_ao.hlsl:
+2a02dfe5fe8f6822:roca_rugosidad_ao.hlsl:#define LIGHTMAP
+848cda4c8e9068dc:suelo_hojas.hlsl:#define VARIANTE 1
+de24c7e021d1a546:copas_37986393.hlsl:
 "
 echo "$LISTA" | while IFS=: read -r h f d; do
   [ -z "$h" ] && continue
