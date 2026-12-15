@@ -15,6 +15,7 @@
 static const float FUERZA_RELIEVE = 1.0, FUERZA_SOMBRA = 1.0, FUERZA_AO = 0.7, AO_MIN = 0.45;
 static const float OSCURECER = 0.35;   // zona nublada casi toda en sombra: el relieve y el AO se suman y oscurecen de más
 static const float RUG_PIEDRA = 0.60, RUG_MUSGO = 0.95, F0 = 0.04;
+static const float PROF_PARALLAX = 0.035;   // profundidad máxima en UV (3,5 % del tamaño de la textura)
 
 cbuffer G   : register(b0)  { float4 g[24]; }
 cbuffer HDR : register(b1)  { float4 hdr[1]; }
@@ -72,6 +73,43 @@ float3 shL(float3 N)   // SH sin el término de ambiente fijo
 float4 main(PSIn i) : SV_Target
 {
 	float alfa = rop[1].x;
+#if defined(SIN_NM) && MODO != 0 && !defined(SIN_PARALLAX)
+	// Parallax occlusion mapping (Tatarchuk 2006): se recorre el rayo de la vista hacia dentro de la superficie usando la
+	// altura del material propio (t8.b) hasta cortarla, y todo el shader lee las texturas en ese punto. Marco tangente por
+	// derivadas (Schüler 2013): para un desplazamiento dP en el mundo, duv = (dot(T, dP), dot(B, dP)) / det.
+	{
+		float2 uv0 = i.uv.xy, du1 = ddx(uv0), du2 = ddy(uv0);
+		float4 mt0 = tMaterial.SampleGrad(SSAlbedoMap, uv0, du1, du2);
+		uint mw, mh; tMaterial.GetDimensions(mw, mh);
+		float pix = max(length(du1 * float2(mw, mh)), length(du2 * float2(mw, mh)));   // texels del material por píxel
+		float fade = saturate(2 - pix / 2);   // entero de cerca, nada a partir de 4 texels/píxel (lejos: solo parpadearía)
+		if (mt0.a > 0.5 && fade > 0) {
+			float3 n0 = nrmz(i.front ? i.nrm.xyz : -i.nrm.xyz);
+			float3 dp1 = ddx(i.wpos.xyz), dp2 = ddy(i.wpos.xyz);
+			float3 dp2p = cross(dp2, n0), dp1p = cross(n0, dp1);
+			float3 T = dp2p * du1.x + dp1p * du2.x, B = dp2p * du1.y + dp1p * du2.y;
+			float det = dot(n0, cross(dp1, dp2));
+			float3 V = nrmz(vp[4].xyz - i.wpos.xyz);   // hacia la cámara (CBViewProjection[4] = posición de la cámara)
+			float vz = max(dot(V, n0), 0.2);
+			// avance en UV por unidad de profundidad (profundidad medida en "unidades de UV", independiente de la escala del mundo)
+			float2 dir = -float2(dot(T, V), dot(B, V)) * (sign(det) * rsqrt(max(dot(T, T), 1e-12))) / vz;
+			float2 paso_uv = dir * PROF_PARALLAX * fade;
+			int nPasos = (int)lerp(24.0, 8.0, vz);
+			float dz = 1.0 / nPasos, z = 0, hPrev = 1, zPrev = 0;
+			float2 uv = uv0;
+			float h = 1 - tMaterial.SampleGrad(SSAlbedoMap, uv, du1, du2).b;   // profundidad: 0 arriba, 1 lo más hundido
+			[loop] for (int k = 0; k < 24 && k < nPasos && z < h; k++) {
+				hPrev = h; zPrev = z;
+				z += dz; uv = uv0 + paso_uv * z;
+				h = 1 - tMaterial.SampleGrad(SSAlbedoMap, uv, du1, du2).b;
+			}
+			// interpolación lineal entre los dos últimos pasos (el corte está entre ellos)
+			float a = h - z, b = hPrev - zPrev, t = saturate(b / max(b - a, 1e-5));
+			float zf = lerp(zPrev, z, t);
+			i.uv.xy = uv0 + paso_uv * zf;
+		}
+	}
+#endif
 #ifdef CAPA
 	float4 albA = tAlbedoMap.Sample(SSAlbedoMap, i.uv.xy);
 	float aa = albA.a * i.col.w * tTransparencyMap.Sample(SSTransparencyMap, i.uv2.zw).x * mat[0].w;

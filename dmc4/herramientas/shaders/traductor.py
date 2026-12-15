@@ -204,12 +204,20 @@ class Traductor:
             cuerpo.append(s)
         amb = self.nombres_cb.get('CBAmbient'); fog = self.nombres_cb.get('CBFog'); hdr = self.nombres_cb.get('CBHDRFactor')
         talb = self.nombres_t.get('tAlbedoMap')
+        vp = self.nombres_cb.get('CBViewProjection'); self.wpos = None; self.uv_op = None; self.uv_samp = None
+        self.vp = vp; self.hay_discard = any(s_.startswith('discard') for s_ in cuerpo)
+        if vp is not None:
+            for s_ in cuerpo:
+                if ('cb%d[4].xyz' % vp) in s_:
+                    m_ = re.search(r'-?(v\d+)\.xyz', s_)
+                    if m_: self.wpos = m_.group(1); break
         out = []; ganchos = {'uv': None, 'alb': None, 'N': False, 's': False, 'f': None, 'final': None}
         for idx, s in enumerate(cuerpo):
             partes = s.split(None, 1); opc = partes[0]; args = partir_operandos(partes[1]) if len(partes) > 1 else []
             antes, despues = [], []
             if opc.startswith('sample') and talb is not None and len(args) > 3 and re.match(r'^t%d\.' % talb, args[2].strip()) and ganchos['uv'] is None:
                 antes.append('_uv = %s;' % self.operando(args[1], ['x', 'y']))
+                self.uv_op = self.operando(args[1], ['x', 'y']); self.uv_samp = int(args[3].strip()[1:])
                 reg, comps = self.destino(args[0])
                 if set('xyz') <= set(comps):
                     despues.append('_alb = %s.xyz;' % reg)
@@ -222,7 +230,7 @@ class Traductor:
             if fog is not None and opc == 'max' and idx > 0 and re.match(r'^min ', cuerpo[idx - 1]) and ('cb%d[2].w' % fog) in cuerpo[idx - 1] and args[2].strip() == 'l(0.000000)':
                 reg, comps = self.destino(args[0]); despues.append('_f = %s.%s;' % (reg, comps[0])); ganchos['f'] = True
             if hdr is not None and opc == 'mul' and args[0].strip().startswith('o0.xyz') and ('cb%d[0]' % hdr) in args[2]:
-                antes.append('#ifdef MEJORA\n\t%s.xyz = mejora(%s.xyz);\n#endif' % (args[1].strip().split('.')[0], args[1].strip().split('.')[0]))
+                antes.append('#ifdef MEJORA\n#ifdef PARTIDA\n\tif (v0.x > 960.0)\n#endif\n\t%s.xyz = mejora(%s.xyz);\n#endif' % (args[1].strip().split('.')[0], args[1].strip().split('.')[0]))
                 ganchos['final'] = True
             out += antes + [self.traducir_instr(s)] + despues
         return self.cabecera(amb, fog, talb), out, ganchos
@@ -290,20 +298,105 @@ def mejora_hlsl(t, amb, fog, talb, salb):
 	}
 '''.replace('{a}', str(amb))
     samp = 's%d' % salb if salb is not None else 's0'
-    return '''static const float FUERZA_AO = 1.0, AO_CURVA = 2.0, FUERZA_RELIEVE = 1.5, OSCURECER = 0.7, K_MIN = 0.5, K_MAX = 1.3;
+    return '''static const float FUERZA_AO = 0.75, AO_CURVA = 0.85, FUERZA_RELIEVE = 1.5, OSCURECER = 0.6, K_MIN = 0.65, K_MAX = 1.3;
+static const float FUERZA_ALTURA = 3.5;   // relieve de la altura del material (juntas de ladrillo, bordes)
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 %s
 float3 mejora(float3 c) {
 	float k = 1;
 	float4 mt = tMaterial.Sample(%s, _uv);
-	if (mt.a > 0.5) k *= lerp(1, pow(saturate(mt.g), AO_CURVA), FUERZA_AO);   // AO al cuadrado: juntas y grietas claras
-%s	k = clamp(k, K_MIN, K_MAX);
+	if (mt.a > 0.5) k *= lerp(1, pow(saturate(mt.g), AO_CURVA), FUERZA_AO);   // AO suave: curva < 1 para no hundir de golpe las zonas oscuras
+%s#ifdef TIENE_WPOS
+	// relieve desde la altura del material propio (juntas, bordes de ladrillo): normal perturbada y sombreado con los SH
+	{
+		uint mw, mh; tMaterial.GetDimensions(mw, mh); float2 tx = 1.5 / float2(mw, mh);
+		float hc = mt.b, hu = tMaterial.Sample(%s, _uv + float2(tx.x, 0)).b, hv = tMaterial.Sample(%s, _uv + float2(0, tx.y)).b;
+		float3 dp1 = ddx(_wpos), dp2 = ddy(_wpos); float2 duv1 = ddx(_uv), duv2 = ddy(_uv);
+		float3 dp2p = cross(dp2, _n), dp1p = cross(_n, dp1);
+		float3 T = dp2p * duv1.x + dp1p * duv2.x, B = dp2p * duv1.y + dp1p * duv2.y;
+		float im = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+		float3 Nh = normalize(_N - FUERZA_ALTURA * ((hu - hc) * T + (hv - hc) * B) * im);
+		float kh = %s;
+		k *= (mt.a > 0.5) ? kh : 1;
+	}
+#endif
+	// nieve (color claro y sin saturación): no se oscurece, el juego ya la ilumina y en las juntas quedaría gris sucia
+	{
+		float la = lum(_alb), sat = (max(_alb.r, max(_alb.g, _alb.b)) - min(_alb.r, min(_alb.g, _alb.b))) / max(max(_alb.r, max(_alb.g, _alb.b)), 1e-3);
+		float nieve = smoothstep(0.35, 0.6, la) * (1 - smoothstep(0.08, 0.25, sat));
+		k = (k < 1) ? lerp(k, 1, nieve * 0.85) : k;
+	}
+	k *= 1 - FUERZA_SOMBRA_P * _somb;   // auto-sombra del parallax (0 si no hay parallax)
+	k = clamp(k, K_MIN, K_MAX);
 #ifdef DIAG
 	return mt.a > 0.5 ? float3(0, mt.g, 0) : float3(1, 0, 0);   // verde = AO del material enlazado; rojo = sin material
 #endif
 	// antes de la niebla: c = lerp(base, niebla, f) -> se escala solo base
 	return c + (k - 1) * (c - _f * %s);
-}''' % (sh, samp, relieve, fogc)
+}''' % (sh, samp, relieve, samp, samp,
+       'clamp(pow(max(lum(shL(Nh)), 1e-4) / max(lum(shL(_N)), 1e-4), 2), 0.75, 1.3)' if amb is not None else '1', fogc)
+
+def parallax_hlsl(uv_op, samp, vp, amb):
+    # Parallax occlusion mapping con auto-sombra (Tatarchuk 2006, "Dynamic parallax occlusion mapping with approximate
+    # soft shadows"). Altura = material propio (t8.b). Marco tangente por derivadas (Schüler 2013). Cámara =
+    # CBViewProjection[4]. Se reescribe la UV de entrada, así TODAS las lecturas del shader (color, _MM, material) se
+    # desplazan juntas. La luz de la auto-sombra es la dirección dominante de los SH (la misma que usa mejora()).
+    reg, comps = uv_op.split('.')
+    sombra = ''
+    if amb is not None:
+        sombra = '''
+			float3x3 E1 = float3x3(c%(a)d[2].xyz, c%(a)d[3].xyz, c%(a)d[4].xyz);
+			float3 sd = mul(float3(0.2126, 0.7152, 0.0722), E1); sd /= max(length(sd), 1e-6);
+			float lz = dot(sd, n0);
+			if (lz > 0.05) {
+				float2 pasoL = float2(dot(T, sd), dot(B, sd)) * esc / max(lz, 0.25) * PROF_PARALLAX * fade;
+				float occ = 0;
+				[unroll] for (int j = 1; j <= 8; j++) {
+					float zz = zf * (1 - j / 8.0);   // el rayo sube hacia la luz desde el punto de corte
+					float hh = PROF_P(uvf + pasoL * (zf - zz));
+					occ = max(occ, (zz - hh) * (1 - j / 9.0));   // superficie por encima del rayo = tapa la luz (más peso cerca)
+				}
+				_somb = saturate(occ * 4) * fade * saturate(lz * 4);
+			}''' % {'a': amb, 's': samp}
+    return '''#if defined(MEJORA) && !defined(SIN_PARALLAX)
+	{
+		float2 uv0 = %(r)s.%(c)s, du1 = ddx(uv0), du2 = ddy(uv0);
+		float3 dp1 = ddx(_wpos), dp2 = ddy(_wpos);
+		uint mw, mh; tMaterial.GetDimensions(mw, mh);
+		float pix = max(length(du1 * float2(mw, mh)), length(du2 * float2(mw, mh)));   // texels del material por píxel
+		float fade = saturate(2 - pix / 2);   // entero de cerca, nada a partir de 4 texels/píxel (lejos solo parpadearía)
+		float4 mt0 = tMaterial.SampleGrad(s%(s)d, uv0, du1, du2);
+		// profundidad LOCAL: altura menos su media en ~16 texels (mip de 64 px). Sin esto las manchas grandes de tierra
+		// oscura se hunden en bloque; así solo sobresale cada hoja o brizna respecto a lo que la rodea.
+		float lodBajo = max(log2(max(mw, mh) / 64.0), 0);
+#define PROF_P(u) saturate(0.5 - GANANCIA_P * (tMaterial.SampleGrad(s%(s)d, u, du1, du2).b - tMaterial.SampleLevel(s%(s)d, u, lodBajo).b))
+		if (mt0.a > 0.5 && fade > 0) {
+			float3 n0 = _n;
+			float3 dp2p = cross(dp2, n0), dp1p = cross(n0, dp1);
+			float3 T = dp2p * du1.x + dp1p * du2.x, B = dp2p * du1.y + dp1p * du2.y;
+			float det = dot(n0, cross(dp1, dp2));
+			float esc = sign(det) * rsqrt(max(dot(T, T), 1e-12));
+			float3 V = normalize(c%(vp)d[4].xyz - _wpos);
+			float vz = max(dot(V, n0), 0.2);
+			fade *= saturate((vz - 0.25) / 0.25);   // mirada rasante (cámara en tercera persona sobre el suelo): se apaga
+			float2 paso = -float2(dot(T, V), dot(B, V)) * esc / vz * PROF_PARALLAX * fade;
+			int nPasos = (int)lerp(32.0, 12.0, vz);
+			float dz = 1.0 / nPasos, z = 0, hPrev = 1, zPrev = 0;
+			float2 uv = uv0;
+			float h = PROF_P(uv0);   // profundidad: 0 arriba, 1 lo más hundido
+			[loop] for (int k = 0; k < 32 && k < nPasos && z < h; k++) {
+				hPrev = h; zPrev = z;
+				z += dz; uv = uv0 + paso * z;
+				h = PROF_P(uv);
+			}
+			float a = h - z, b = hPrev - zPrev, t = saturate(b / max(b - a, 1e-5));
+			float zf = lerp(zPrev, z, t);
+			float2 uvf = uv0 + paso * zf;
+			%(r)s.%(c)s = uvf;%(sombra)s
+		}
+	}
+#undef PROF_P
+#endif''' % {'r': reg, 'c': comps, 's': samp, 'vp': vp, 'sombra': sombra}
 
 def traducir(texto, huella=''):
     T = Traductor(texto)
@@ -318,7 +411,10 @@ def traducir(texto, huella=''):
     L += cab
     # variables de enganche (globales estáticas para que mejora() las vea)
     L.append('static float2 _uv = 0; static float3 _alb = 0.5; static float3 _N = float3(0, 1, 0); static float3 _n = float3(0, 1, 0);')
-    L.append('static bool _hayN = false; static float _s = 0; static float _f = 0;')
+    L.append('static bool _hayN = false; static float _s = 0; static float _f = 0; static float3 _wpos = 0; static float _somb = 0;')
+    L.append('static const float PROF_PARALLAX = 0.01, FUERZA_SOMBRA_P = 0.3, GANANCIA_P = 1.0;   // v2 suave: la v1 (0.04, ×2.5) daba pinchos   // profundidad en UV; oscurecimiento máx. de la auto-sombra')
+    if T.wpos is not None and amb is not None:
+        L.append('#define TIENE_WPOS')
     if ok_mejora:
         L.append(mejora_hlsl(T.t, amb, fog, talb, salb))
     L.append('float4 main(PSIn i) : SV_Target {')
@@ -331,12 +427,17 @@ def traducir(texto, huella=''):
     for k in range(T.temps):
         L.append('\tfloat4 r%d = 0;' % k)
     L.append('\tfloat4 o0 = 0;')
+    if T.wpos is not None:
+        L.append('\t_wpos = %s.xyz;' % T.wpos)
     # normal geométrica: la del primer "movc rX.xyz, vFront.xxxx, vN.xyzx, -vN.xyzx"
     if T.front is not None:
         for s in cuerpo:
             m = re.match(r'^\w+\.xyz = \(asuint\(v%d\.xxx\) != 0\) \? \((v\d+)\.xyz\) : \(-\(v\d+\.xyz\)\);' % T.front, s)
             if m:
-                L.append('\t_n = normalize(i.front ? %s.xyz : -%s.xyz); _N = _n;' % (m.group(1), m.group(1))); break
+                L.append('\t_n = normalize(i.front ? %s.xyz : -%s.xyz); _N = _n;' % (m.group(1), m.group(1)))
+                if ok_mejora and T.wpos is not None and T.vp is not None and not T.hay_discard and T.uv_op and re.match(r'^v\d+\.\w\w$', T.uv_op):
+                    L.append(parallax_hlsl(T.uv_op, T.uv_samp, T.vp, amb))
+                break
     for s in cuerpo:
         for sub in s.split('\n'):
             L.append(('\t' + sub) if not sub.startswith('#') else sub)

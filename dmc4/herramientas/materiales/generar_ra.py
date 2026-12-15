@@ -74,6 +74,42 @@ def desenfoque(x, s):
     k = np.fft.fftfreq(x.shape[0])[:, None] ** 2 + np.fft.fftfreq(x.shape[1])[None, :] ** 2
     return np.real(np.fft.ifft2(np.fft.fft2(x) * np.exp(-2 * (np.pi ** 2) * (s ** 2) * k)))
 
+def desenfoque_xy(x, sx, sy):
+    ky = np.fft.fftfreq(x.shape[0])[:, None] ** 2; kx = np.fft.fftfreq(x.shape[1])[None, :] ** 2
+    return np.real(np.fft.ifft2(np.fft.fft2(x) * np.exp(-2 * (np.pi ** 2) * (sx * sx * kx + sy * sy * ky))))
+
+def desenfoque_diag(x, sa, sb):
+    """Desenfoque anisótropo a 45°: sa a lo largo de la diagonal, sb a través."""
+    ky = np.fft.fftfreq(x.shape[0])[:, None]; kx = np.fft.fftfreq(x.shape[1])[None, :]
+    a = (kx + ky) / np.sqrt(2); b = (kx - ky) / np.sqrt(2)
+    return np.real(np.fft.ifft2(np.fft.fft2(x) * np.exp(-2 * (np.pi ** 2) * (sa * sa * a * a + sb * sb * b * b))))
+
+def juntas(lum, w):
+    """Juntas de ladrillos, bloques y baldosas a partir del color. Una junta es una línea FINA (2-5 px) y LARGA,
+    horizontal o vertical. Se usa la segunda derivada a través de la línea (fuerte en lo fino, débil en el cuerpo ancho
+    de la pieza), sumada a lo largo de la línea. La polaridad (junta clara u oscura) es la que da líneas más fuertes.
+    La fuerza compara horizontal/vertical con diagonal: en piedra o hierba salen parecidas y la fuerza cae a 0.
+    Devuelve (máscara 0..1, fuerza 0..1)."""
+    f = desenfoque(lum, 0.8)
+    d2y = np.roll(f, 1, 0) + np.roll(f, -1, 0) - 2 * f
+    d2x = np.roll(f, 1, 1) + np.roll(f, -1, 1) - 2 * f
+    d2a = np.roll(np.roll(f, 1, 0), 1, 1) + np.roll(np.roll(f, -1, 0), -1, 1) - 2 * f
+    d2b = np.roll(np.roll(f, 1, 0), -1, 1) + np.roll(np.roll(f, -1, 0), 1, 1) - 2 * f
+    largo, fino = max(4.0, w / 90), 0.6
+    largo_v = max(3.0, w / 170)   # las juntas verticales son tramos cortos (alto de un ladrillo)
+    mejor = None
+    for sg in (-1, 1):      # -1: junta más clara que la pieza (cemento, nieve); +1: más oscura
+        hv = np.maximum(np.clip(desenfoque_xy(sg * d2y, largo, fino), 0, None), np.clip(desenfoque_xy(sg * d2x, fino, largo_v), 0, None))
+        dg = np.maximum(np.clip(desenfoque_diag(sg * d2b, largo, fino), 0, None), np.clip(desenfoque_diag(sg * d2a, largo, fino), 0, None))
+        p_hv = np.percentile(hv, 99)
+        if mejor is None or p_hv > mejor[0]: mejor = (p_hv, hv, np.percentile(dg, 99))
+    p_hv, hv, p_dg = mejor
+    orden = p_hv / (p_dg + 1e-6)
+    m = np.clip(hv / (p_hv + 1e-6), 0, 1)
+    m = np.clip((m - 0.2) / 0.8, 0, 1)
+    fuerza = float(np.clip((orden - 1.15) / 0.5, 0, 1))
+    return m, fuerza
+
 def integrar(p, q):
     # Frankot-Chellappa: altura cuyo gradiente se parece más a (p, q), en el dominio de Fourier (textura que se repite)
     h, w = p.shape
@@ -84,7 +120,16 @@ def integrar(p, q):
 
 def norm(x): return (x - x.mean()) / (x.std() + 1e-6)
 
-def generar(texs, nombre, out, png=False):
+def albedo(texs, nombre):
+    """Color (h, w, 3) en 0..1 y huella de una _BM/_NUKI DXT1/DXT5 del .arc; None si el formato no es ese."""
+    bm = texs[nombre]; w, h, fmt, off = cabecera(bm)
+    if fmt not in (0x13, 0x17): return None, None
+    bs = 8 if fmt == 0x13 else 16; n0 = max(1, w // 4) * max(1, h // 4) * bs
+    blk = np.frombuffer(bm[off:off + n0], np.uint8).reshape(-1, bs)
+    return a_imagen(dxt1(blk if bs == 8 else np.ascontiguousarray(blk[:, 8:])), w, h), fnv(bm[off:off + n0])
+
+def generar(texs, nombre, out, png=False, nm_xy=None, rehacer=False, motor='deepbump', rug_ext=None):
+    """nm_xy: (x, y) del mapa de normales en -1..1 venido de fuera (DeepBump) para texturas sin _NM."""
     bm = texs.get(nombre)
     if bm is None: print('no está', nombre); return
     base = nombre.rsplit('_', 1)[0]
@@ -93,36 +138,68 @@ def generar(texs, nombre, out, png=False):
     bs = 8 if fmt == 0x13 else 16
     n0 = max(1, w // 4) * max(1, h // 4) * bs
     huella = fnv(bm[off:off + n0])
-    if os.path.exists(os.path.join(out, '%016x.ra' % huella)) and '--rehacer' not in sys.argv: return 'ya'
+    if os.path.exists(os.path.join(out, '%016x.ra' % huella)) and '--rehacer' not in sys.argv and not rehacer: return 'ya'
     blk = np.frombuffer(bm[off:off + n0], np.uint8).reshape(-1, bs)
     alb = a_imagen(dxt1(blk if bs == 8 else np.ascontiguousarray(blk[:, 8:])), w, h)
     lum = alb @ np.array([0.2126, 0.7152, 0.0722])
 
     nm = texs.get(base + '_NM'); fuente = 'luminancia'
-    if nm is not None and cabecera(nm)[2] == 0x1f:
+    if nm_xy is not None:
+        x, y = nm_xy; nh, nw = x.shape; fuente = motor
+    if nm_xy is None and nm is not None and cabecera(nm)[2] == 0x1f:
         nw, nh, _, noff = cabecera(nm)
         blk = np.frombuffer(nm[noff:noff + (nw // 4) * (nh // 4) * 16], np.uint8).reshape(-1, 16)
         x = (a_imagen(bc4(blk[:, :8], True), nw, nh) - 0.498) * 2; y = (a_imagen(bc4(blk[:, 8:], True), nw, nh) - 0.498) * 2
+    if nm_xy is not None or (nm is not None and cabecera(nm)[2] == 0x1f):
         z = np.sqrt(np.clip(1 - x * x - y * y, 1e-3, 1))
-        alt = integrar(-x / z, -y / z)
-        alt2 = integrar(-x / z, y / z)
-        # el signo de y depende del motor (fNormalMapFlip): se elige el que hace que lo hundido sea lo oscuro del color
-        lum_n = np.array(Image.fromarray((lum * 255).astype(np.uint8)).resize((nw, nh), Image.BILINEAR)) / 255.0
-        if np.corrcoef(norm(alt2).ravel(), lum_n.ravel())[0, 1] > np.corrcoef(norm(alt).ravel(), lum_n.ravel())[0, 1]: alt = alt2
-        alt = np.array(Image.fromarray(norm(alt).astype(np.float32)).resize((w, h), Image.BICUBIC)); fuente = 'normales'
+        # Signo del eje vertical del mapa de normales (convención DirectX/OpenGL): el correcto es el que deja un campo de
+        # pendientes integrable (rotacional mínimo). Antes se elegía por "lo hundido es lo oscuro del color", que falla
+        # cuando las juntas tienen nieve o cemento claro: invertía el relieve (oscurecía el ladrillo y no la junta).
+        p_ = -x / z; mejor = None
+        for sy in (1, -1):
+            q_ = -sy * y / z
+            rot = np.abs(np.gradient(p_, axis=0) - np.gradient(q_, axis=1)).mean()
+            if mejor is None or rot < mejor[0]: mejor = (rot, q_)
+        q_ = mejor[1]
+        alt = integrar(p_, q_)
+        lap = np.gradient(p_, axis=1) + np.gradient(q_, axis=0)   # laplaciano de la altura: > 0 en los surcos (mínimos)
+        alt = np.array(Image.fromarray(norm(alt).astype(np.float32)).resize((w, h), Image.BICUBIC)); fuente = 'normales' if fuente == 'luminancia' else fuente
+        div = np.array(Image.fromarray(desenfoque(lap, 0.7).astype(np.float32)).resize((w, h), Image.BILINEAR))
     else:
-        alt = norm(desenfoque(lum, 1.5))
+        alt = norm(desenfoque(lum, 1.5)); div = None
+    if fuente in ('deepbump', 'chord'):
+        # DeepBump deja ondulaciones grandes en la altura integrada (deriva, no relieve): se quita lo de más de ~1/12
+        # del ancho y queda el detalle (hojas, juntas, grietas)
+        # CHORD además deja bandas diagonales de ~1/4 del ancho (vistas en st304-t-g00): se corta en 1/24
+        alt = alt - desenfoque(alt, w / (24 if fuente == 'chord' else 12))
     alt = norm(alt)
 
     # AO: cuánto está cada punto por debajo de su entorno, a dos escalas
-    cav = 0.6 * np.clip(desenfoque(alt, w / 128) - alt, 0, None) + 0.4 * np.clip(desenfoque(alt, w / 32) - alt, 0, None)
-    # solo las cavidades de verdad (por encima del percentil 60): si no, media textura se oscurece y baja el brillo general
-    c60, c99 = np.percentile(cav, 60), np.percentile(cav, 99.5)
+    # cavidades a tres escalas (fina: juntas de cemento y grietas de 2-6 px; media; grande). Cada escala se normaliza
+    # por separado: si se normalizan juntas, la deriva grande de la altura integrada ahoga las juntas finas.
+    def escala(sg):
+        c = np.clip(desenfoque(alt, sg) - alt, 0, None)
+        return np.clip(c / (np.percentile(c, 99) + 1e-6), 0, 1)
+    cav = 0.5 * escala(max(1.0, w / 300)) + 0.3 * escala(w / 100) + 0.2 * escala(w / 32)
+    # solo las cavidades de verdad (por encima del percentil 55): si no, media textura se oscurece y baja el brillo general
+    c55, c99 = np.percentile(cav, 55), np.percentile(cav, 99.5)
     ao_min = 0.8 if any(x in nombre.lower() for x in ('skin', 'hair', 'face')) else AO_MIN   # piel y pelo: DLSS 5 ya los trabaja
-    ao = 1 - (1 - ao_min) * np.clip((cav - c60) / (c99 - c60 + 1e-6), 0, 1) ** 1.5
+    ao = 1 - (1 - ao_min) * np.clip((cav - c55) / (c99 - c55 + 1e-6), 0, 1) ** 1.2
+    mj, fj = juntas(lum, w)
+    if div is not None:
+        # surcos finos (juntas de cemento, bordes de cada ladrillo) directamente de la curvatura del mapa de normales:
+        # no acumula deriva como la altura integrada. El signo (surco o arista) se elige para que coincida con la altura.
+        cv = np.clip(div, 0, None)   # solo surcos (laplaciano positivo): juntas de cemento, grietas; cv = np.clip(cv / (np.percentile(cv, 98) + 1e-6), 0, 1)
+        ao = ao * (1 - (1 - max(ao_min, 0.45)) * (1 - 0.7 * fj) * cv ** 0.8)   # con juntas claras, menos grano
 
+    # juntas sacadas del color: surcos en la altura y oscuro en el AO (el mapa de normales del juego a menudo no las trae)
+    if fj > 0:
+        alt = alt - 3.0 * fj * desenfoque(mj, 0.8)
+        ao = ao * (1 - 0.65 * fj * desenfoque(mj, 0.6))
     verde = np.clip((alb[..., 1] - np.maximum(alb[..., 0], alb[..., 2])) * 6, 0, 1)
     rug = np.clip(RUG_PIEDRA + (RUG_MUSGO - RUG_PIEDRA) * verde + (1 - ao) * 0.3, 0, 1)
+    if rug_ext is not None:   # rugosidad estimada por la red (CHORD), en lugar de la regla piedra/musgo
+        rug = np.array(Image.fromarray(rug_ext.astype(np.float32)).resize((w, h), Image.BILINEAR)).clip(0, 1)
     hb = np.clip(alt * 0.18 + 0.5, 0, 1)
 
     rgba = np.dstack([rug, ao, hb, np.ones_like(ao)]).astype(np.float32)
@@ -141,7 +218,7 @@ def generar(texs, nombre, out, png=False):
     with open(ruta, 'wb') as f:
         f.write(b'RA01' + struct.pack('<III', w, h, len(mips)))
         for m in mips: f.write(m.tobytes())
-    print('%s -> %016x.ra  (%dx%d, %d mips, altura de %s, AO medio %.2f, rugosidad media %.2f)' % (nombre, huella, w, h, len(mips), fuente, ao.mean(), rug.mean()))
+    print('%s -> %016x.ra  (%dx%d, %d mips, altura de %s, juntas %.2f, AO medio %.2f, rugosidad media %.2f)' % (nombre, huella, w, h, len(mips), fuente, fj, ao.mean(), rug.mean()))
     if png:
         Image.fromarray(mips[0]).save(os.path.join(out, base + '_RA.png'))
         Image.fromarray(mips[0][..., 1]).save(os.path.join(out, base + '_AO.png'))

@@ -49,3 +49,4 @@ echo "$LISTA" | while IFS=: read -r h f d; do
   cp "$W/$h.dxbc" "$V/"
 done
 ls "$V"
+date > "$V/.listo"   # el addon lo ve y recarga vivo/ solo (si el juego está abierto)

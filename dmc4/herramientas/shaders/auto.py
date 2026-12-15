@@ -45,7 +45,7 @@ def main():
     for d in FUENTES:
         for f in glob.glob(d + '/*.asm'):
             asm.setdefault(os.path.basename(f)[:16], f)
-    ok = sin_ganchos = err = 0; fallos = []
+    ok = sin_ganchos = err = nuevos = 0; fallos = []
     for h, f in sorted(asm.items()):
         t = open(f, errors='ignore').read()
         if h in a_mano or not es_material(t):
@@ -64,10 +64,12 @@ def main():
         open(tmp + '/t.hlsl', 'w').write('#define MEJORA\n' + hlsl)
         r = subprocess.run([PROTON, 'compilar.exe', 't.hlsl', 't.dxbc', 'ps_4_0'], cwd=tmp, env=env, capture_output=True, text=True, errors='ignore')
         if os.path.exists(tmp + '/t.dxbc') and 'ok ' in r.stdout:
-            shutil.copy(tmp + '/t.dxbc', '%s/%s.dxbc' % (VIVO, h)); os.remove(tmp + '/t.dxbc'); ok += 1
+            shutil.copy(tmp + '/t.dxbc', '%s/%s.dxbc' % (VIVO, h)); os.remove(tmp + '/t.dxbc'); ok += 1; nuevos += 1
         else:
             err += 1; fallos.append((h, ' '.join(l for l in (r.stdout + r.stderr).splitlines() if 'error' in l)[:200]))
-    print('instalados %d, sin ganchos (se quedan como Capcom) %d, errores %d' % (ok, sin_ganchos, err))
+    if nuevos:   # el addon ve el cambio de fecha y recarga vivo/ solo (igual que F9)
+        open(VIVO + '/.listo', 'w').write('%d\n' % nuevos)
+    print('nuevos %d · instalados %d, sin ganchos (se quedan como Capcom) %d, errores %d' % (nuevos, ok, sin_ganchos, err))
     for h, e in fallos: print('  ERROR', h, e)
     shutil.rmtree(tmp, ignore_errors=True)
 

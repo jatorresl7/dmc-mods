@@ -4,6 +4,7 @@
 // F2 = anota qué pixel shaders dibujan el fotograma (ver Shaders del juego). F11 = guarda una ráfaga de fotogramas en parejas: el mismo fotograma sin DLSS (_off) y con DLSS (_on), en DumpDir.
 // ReShade.ini, sección [DLSS5]: DumpDir=<carpeta>, DumpBurst=6, DumpEvery=4, Enabled=1, Intensity=1.0, Server=<ruta nrserver.exe>, ModelDir=<carpeta del modelo>
 #define ImTextureID ImU64
+#include <charconv>   // antes de reshade.hpp: define _HAS_CXX17 para get_config_value<T>
 #include <imgui.h>
 #include <reshade.hpp>
 #include <d3d11.h>
@@ -693,6 +694,20 @@ static void shaders_por_fotograma(effect_runtime* rt)
 	if (!g_dev) g_dev = rt->get_device();
 	static bool cargado = false; if (!cargado && g_dev) { cargado = true; cargar_vivo(); cargar_materiales(); }
 	if (rt->is_key_pressed(VK_F9)) { cargar_vivo(); cargar_materiales(); }
+	// Recarga automática: auto.py toca <DumpDir>\vivo\.listo cuando instala shaders nuevos; se mira cada ~2 s.
+	{
+		static int cuenta = 0; static FILETIME visto = {};
+		if (++cuenta >= 120) {
+			cuenta = 0; WIN32_FILE_ATTRIBUTE_DATA fa;
+			if (GetFileAttributesExA((g_dumpdir + "\\vivo\\.listo").c_str(), GetFileExInfoStandard, &fa)) {
+				bool primera = !visto.dwLowDateTime && !visto.dwHighDateTime;
+				if (CompareFileTime(&fa.ftLastWriteTime, &visto) != 0) {
+					visto = fa.ftLastWriteTime;
+					if (!primera) { log("dlss5: shaders nuevos de auto.py: recargando"); cargar_vivo(); cargar_materiales(); }
+				}
+			}
+		}
+	}
 	if (rt->is_key_pressed(VK_F4)) { g_live_on = !g_live_on; log("dlss5: shaders propios %s", g_live_on ? "ENCENDIDOS" : "apagados"); }
 	if (rt->is_key_pressed(VK_F10) && g_sw_phase < 0) barrido_iniciar();
 	barrido_tick();
